@@ -2001,6 +2001,28 @@ alter table public.classwork_tasks add column if not exists points int not null 
 alter table public.classwork_solutions add column if not exists best_passed int;
 alter table public.classwork_solutions add column if not exists best_at timestamptz;
 
+-- Описание для учеников: что должно получиться в итоге (продукт хакатона, цель урока).
+alter table public.classworks add column if not exists brief text;
+-- Контроль учеников (как строгий режим экзамена): watch — записывать уходы со страницы и вставки;
+-- max_leaves — после стольких уходов работа блокируется до разблокировки учителем (null — не блокировать);
+-- paste_limit — вставки от стольких символов запрещены (null — разрешены, только записываются).
+-- Вставки с комментариями ## (так часто выглядит код от ИИ) при контроле запрещены всегда.
+alter table public.classworks add column if not exists watch boolean not null default false;
+alter table public.classworks add column if not exists max_leaves int;
+alter table public.classworks add column if not exists paste_limit int;
+alter table public.classwork_students add column if not exists locked_at timestamptz;
+
+-- События ученика: leave | return | paste | lock | unlock.
+create table if not exists public.classwork_events (
+  id bigint generated always as identity primary key,
+  student_id bigint not null references public.classwork_students(id) on delete cascade,
+  type text not null,
+  detail jsonb not null default '{}',
+  at timestamptz not null default now()
+);
+create index if not exists classwork_events_student on public.classwork_events(student_id, id);
+alter table public.classwork_events enable row level security;
+
 alter table public.classworks enable row level security;
 alter table public.classwork_tasks enable row level security;
 alter table public.classwork_students enable row level security;
@@ -2051,7 +2073,7 @@ language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', c.id, 'title', c.title, 'className', c.class_name, 'code', c.code,
     'isOpen', c.is_open, 'createdAt', c.created_at, 'mode', c.mode,
     'durationMin', c.duration_min, 'startedAt', c.started_at, 'endsAt', c.ends_at, 'showBoard', c.show_board,
-    'now', now(),
+    'now', now(), 'brief', c.brief, 'watch', c.watch, 'maxLeaves', c.max_leaves, 'pasteLimit', c.paste_limit,
     'taskCount', (select count(*) from classwork_tasks t where t.classwork_id = c.id),
     'studentCount', (select count(*) from classwork_students s where s.classwork_id = c.id))
 $$;
@@ -2103,7 +2125,10 @@ end $$;
 
 -- Сохраняет название, класс и задачи. Задача с id обновляется (код и результаты учеников по ней
 -- остаются), без id — добавляется, пропавшие из списка — удаляются. Можно менять и во время урока.
-create or replace function public.save_classwork(p_id bigint, p_title text, p_class_name text, p_tasks jsonb) returns jsonb
+drop function if exists public.save_classwork(bigint, text, text, jsonb);
+-- p_brief — описание для учеников (null — не менять).
+create or replace function public.save_classwork(p_id bigint, p_title text, p_class_name text, p_tasks jsonb,
+  p_brief text default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
   c classworks := _own_classwork(p_id);
@@ -2166,7 +2191,8 @@ begin
     keep := keep || tid;
   end loop;
   delete from classwork_tasks where classwork_id = c.id and not (id = any(keep));
-  update classworks set title = left(trim(p_title), 200), class_name = nullif(left(trim(coalesce(p_class_name, '')), 50), '')
+  update classworks set title = left(trim(p_title), 200), class_name = nullif(left(trim(coalesce(p_class_name, '')), 50), ''),
+    brief = case when p_brief is null then brief else nullif(left(trim(p_brief), 20000), '') end
   where id = c.id returning * into c;
   return _classwork_json(c) || jsonb_build_object('tasks', _cw_tasks_json(c.id));
 end $$;
@@ -2194,9 +2220,9 @@ declare
   c classworks := _own_classwork(p_id);
   n classworks;
 begin
-  insert into classworks (teacher_id, title, class_name, code, mode, duration_min, show_board)
+  insert into classworks (teacher_id, title, class_name, code, mode, duration_min, show_board, brief, watch, max_leaves, paste_limit)
   values (auth.uid(), left(coalesce(nullif(trim(p_title), ''), c.title), 200), c.class_name, _new_code(),
-          c.mode, c.duration_min, c.show_board)
+          c.mode, c.duration_min, c.show_board, c.brief, c.watch, c.max_leaves, c.paste_limit)
   returning * into n;
   insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game, points)
   select n.id, position, title, text, lang, starter, reference, tests, kind, game, points from classwork_tasks where classwork_id = c.id;
@@ -2232,6 +2258,15 @@ begin
     'students', coalesce((select jsonb_agg(jsonb_build_object(
         'id', s.id, 'name', s.name, 'joinedAt', s.joined_at, 'lastSeen', s.last_seen,
         'online', now() - s.last_seen <= online_window(),
+        'locked', s.locked_at is not null,
+        'leaves', (select count(*) from classwork_events ev where ev.student_id = s.id and ev.type = 'leave'),
+        'pastesBlocked', (select count(*) from classwork_events ev where ev.student_id = s.id and ev.type = 'paste'
+                          and (ev.detail->>'blocked')::boolean),
+        'pastesHash', (select count(*) from classwork_events ev where ev.student_id = s.id and ev.type = 'paste'
+                       and (ev.detail->>'hash')::boolean),
+        'pastesLarge', (select count(*) from classwork_events ev where ev.student_id = s.id and ev.type = 'paste'
+                        and (ev.detail->>'length')::int >= large_paste_chars()),
+        'hashInCode', exists (select 1 from classwork_solutions r where r.student_id = s.id and r.code ~ '(^|\n)[ \t]*##'),
         'solutions', coalesce((select jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
             'passed', r.passed, 'total', r.total, 'checks', r.checks, 'checkedAt', r.checked_at,
             'solvedAt', r.solved_at, 'updatedAt', r.updated_at, 'hasCode', r.code <> '',
@@ -2308,6 +2343,8 @@ begin
   hack := c.mode = 'hackathon';
   return jsonb_build_object(
     'title', c.title, 'isOpen', c.is_open, 'name', s.name, 'mode', c.mode,
+    'brief', case when hack and c.started_at is null then null else c.brief end,
+    'watch', c.watch, 'maxLeaves', c.max_leaves, 'pasteLimit', c.paste_limit, 'locked', s.locked_at is not null,
     'durationMin', c.duration_min, 'startedAt', c.started_at, 'endsAt', c.ends_at, 'showBoard', c.show_board, 'now', now(),
     -- До старта хакатона задачи не показываем никому.
     'tasks', case when hack and c.started_at is null then '[]'::jsonb else
@@ -2334,6 +2371,7 @@ declare
 begin
   select * into c from classworks where id = s.classwork_id;
   if not c.is_open then raise exception 'classwork_closed'; end if;
+  if s.locked_at is not null then raise exception 'attempt_locked'; end if;
   if c.mode = 'hackathon' then
     if c.started_at is null then raise exception 'hackathon_not_started'; end if;
     -- 30 секунд запаса: программа ученика могла ещё выполняться, когда время вышло.
@@ -2599,6 +2637,8 @@ begin
     update classworks set ends_at = greatest(ends_at, now()) + make_interval(mins => p_minutes) where id = c.id returning * into c;
   elsif p_action = 'restart' then
     delete from classwork_solutions r using classwork_students st where st.id = r.student_id and st.classwork_id = c.id;
+    delete from classwork_events ev using classwork_students st where st.id = ev.student_id and st.classwork_id = c.id;
+    update classwork_students set locked_at = null where classwork_id = c.id;
     update classworks set started_at = null, ends_at = null where id = c.id returning * into c;
   else
     raise exception 'invalid_action';
@@ -2618,4 +2658,101 @@ begin
   if not c.show_board then raise exception 'board_off'; end if;
   return coalesce((select jsonb_agg(x - 'studentId' - 'checks' || jsonb_build_object('mine', (x->>'studentId')::bigint = s.id) order by n)
     from jsonb_array_elements(_hack_board(c.id)) with ordinality as a(x, n)), '[]'::jsonb);
+end $$;
+
+
+-- ---------------------------------------------------------------------------------------------
+-- Контроль учеников в классной работе и хакатоне (как строгий режим экзамена).
+
+-- Настройки контроля. p_max_leaves: 1–100 или null (не блокировать); p_paste_limit: 20–100000 или null.
+create or replace function public.set_classwork_watch(p_id bigint, p_watch boolean, p_max_leaves int, p_paste_limit int)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c classworks := _own_classwork(p_id);
+begin
+  if p_max_leaves is not null and (p_max_leaves < 1 or p_max_leaves > 100) then raise exception 'invalid_request'; end if;
+  if p_paste_limit is not null and (p_paste_limit < 20 or p_paste_limit > 100000) then raise exception 'invalid_request'; end if;
+  update classworks set watch = coalesce(p_watch, false), max_leaves = p_max_leaves, paste_limit = p_paste_limit
+  where id = c.id returning * into c;
+  return _classwork_json(c);
+end $$;
+
+-- Уходы со страницы с последней разблокировки.
+create or replace function public._cw_leaves_since_unlock(p_student bigint) returns int
+language sql stable security definer set search_path = public as $$
+  select count(*)::int from classwork_events
+  where student_id = p_student and type = 'leave'
+    and id > coalesce((select max(id) from classwork_events where student_id = p_student and type = 'unlock'), 0)
+$$;
+revoke execute on function public._cw_leaves_since_unlock(bigint) from public, anon, authenticated;
+
+-- Событие от ученика. p_type: leave {reason} | return {awayMs} | paste {length, blocked, hash, taskId, text}.
+-- Пишется, только когда учитель включил контроль и работа идёт (хакатон начался и не закончился).
+-- Возвращает, заблокирована ли работа.
+create or replace function public.classwork_event(p_token uuid, p_type text, p_detail jsonb default '{}') returns boolean
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _cw_student(p_token);
+  c classworks;
+  d jsonb := coalesce(p_detail, '{}'::jsonb);
+  last_focus text;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  if not c.watch or not c.is_open or s.locked_at is not null
+     or (c.mode = 'hackathon' and (c.started_at is null or (c.ends_at is not null and c.ends_at <= now()))) then
+    return s.locked_at is not null;
+  end if;
+  select type into last_focus from classwork_events
+  where student_id = s.id and type in ('leave', 'return') order by id desc limit 1;
+  if p_type = 'leave' then
+    if last_focus = 'leave' then return false; end if;
+    insert into classwork_events (student_id, type, detail)
+    values (s.id, 'leave', jsonb_build_object('reason', left(coalesce(d->>'reason', 'hidden'), 20)));
+    if c.max_leaves is not null and _cw_leaves_since_unlock(s.id) >= c.max_leaves then
+      update classwork_students set locked_at = now() where id = s.id;
+      insert into classwork_events (student_id, type, detail) values (s.id, 'lock', jsonb_build_object('leaves', c.max_leaves));
+      return true;
+    end if;
+  elsif p_type = 'return' then
+    if last_focus is distinct from 'leave' then return false; end if;
+    insert into classwork_events (student_id, type, detail) values (s.id, 'return', jsonb_build_object(
+      'awayMs', greatest(0, least(coalesce((d->>'awayMs')::numeric, 0), 86400000))::bigint));
+  elsif p_type = 'paste' then
+    insert into classwork_events (student_id, type, detail) values (s.id, 'paste', jsonb_build_object(
+      'length', greatest(0, least(coalesce((d->>'length')::numeric, length(coalesce(d->>'text', ''))), 10000000))::int,
+      'blocked', coalesce(d->'blocked' = 'true'::jsonb, false),
+      'hash', coalesce(d->'hash' = 'true'::jsonb, false),
+      'taskId', case when jsonb_typeof(d->'taskId') = 'number' then (d->>'taskId')::bigint end,
+      'snippet', left(coalesce(d->>'text', ''), 500)));
+  else
+    raise exception 'invalid_event';
+  end if;
+  return false;
+end $$;
+
+-- Учитель: события ученика (новые сверху).
+create or replace function public.classwork_student_events(p_student_id bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare s classwork_students;
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  select st.* into s from classwork_students st join classworks c on c.id = st.classwork_id
+  where st.id = p_student_id and c.teacher_id = auth.uid();
+  if not found then raise exception 'not_found'; end if;
+  return coalesce((select jsonb_agg(jsonb_build_object('type', type, 'detail', detail, 'at', at) order by id desc)
+    from (select * from classwork_events where student_id = s.id order by id desc limit 300) ev), '[]'::jsonb);
+end $$;
+
+-- Учитель разблокирует ученика (уходы считаются заново).
+create or replace function public.classwork_unlock_student(p_student_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare s classwork_students;
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  select st.* into s from classwork_students st join classworks c on c.id = st.classwork_id
+  where st.id = p_student_id and c.teacher_id = auth.uid();
+  if not found then raise exception 'not_found'; end if;
+  if s.locked_at is null then return; end if;
+  update classwork_students set locked_at = null where id = s.id;
+  insert into classwork_events (student_id, type) values (s.id, 'unlock');
 end $$;

@@ -374,3 +374,7 @@ table.hk-table tr.mine td { background: #eef3ff; font-weight: 600; }
 .cw-driver { grid-column: 2 / -1; }
 .cw-driver textarea { min-height: 60px; }
 .cw-driver + div { grid-column-start: 2; }
+.watch-panel.on { border-color: #f6c9a5; }
+.cw-brief { border-color: #c9d6f7; }
+.cw-locked { border-color: #f3b4b4; background: #fff6f6; text-align: center; }
+.cw-watch-note { margin-bottom: 16px; }

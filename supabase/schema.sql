@@ -2150,13 +2150,14 @@ begin
     v_kind := coalesce(nullif(q->>'kind', ''), 'code');
     if v_kind not in ('code', 'game') then raise exception 'invalid_tasks'; end if;
     -- В хакатоне только задачи с тестами, без заготовки кода и без тестов-примеров.
-    if hack and v_kind <> 'code' then raise exception 'hackathon_code_only'; end if;
+    -- (Игры в хакатоне — проект с интерфейсом: проверяются тестами, как задачи с кодом.)
     if hack then q := q || '{"starter": null}'::jsonb; end if;
     v_points := coalesce(case when jsonb_typeof(q->'points') = 'number' then (q->>'points')::numeric end, 100);
     if v_points < 1 or v_points > 1000 then raise exception 'invalid_task_points'; end if;
     v_game := null;
     if v_kind = 'game' then
-      q := q || '{"lang": "python", "tests": [], "reference": null}'::jsonb;
+      -- Игра — всегда Python. Тесты (код проверки вызывает классы игры) необязательны, в хакатоне нужны.
+      q := q || '{"lang": "python"}'::jsonb;
       v_game := jsonb_build_object(
         'require', coalesce((select jsonb_agg(distinct r) from jsonb_array_elements_text(
             case when jsonb_typeof(q->'game'->'require') = 'array' then q->'game'->'require' else '[]'::jsonb end) r
@@ -2172,7 +2173,7 @@ begin
       from jsonb_array_elements(case when jsonb_typeof(q->'tests') = 'array' then q->'tests' else '[]'::jsonb end) x
       where jsonb_typeof(x) = 'object' and (trim(coalesce(x->>'input', '')) <> '' or trim(coalesce(x->>'output', '')) <> ''
         or trim(coalesce(x->>'code', '')) <> '');
-    if jsonb_array_length(v_tests) = 0 and v_kind = 'code' then raise exception 'task_needs_tests'; end if;
+    if jsonb_array_length(v_tests) = 0 and (v_kind = 'code' or hack) then raise exception 'task_needs_tests'; end if;
     if jsonb_array_length(v_tests) > 50 then raise exception 'too_many_tests'; end if;
     i := i + 1;
     tid := null;
@@ -2266,7 +2267,7 @@ begin
                        and (ev.detail->>'hash')::boolean),
         'pastesLarge', (select count(*) from classwork_events ev where ev.student_id = s.id and ev.type = 'paste'
                         and (ev.detail->>'length')::int >= large_paste_chars()),
-        'hashInCode', exists (select 1 from classwork_solutions r where r.student_id = s.id and r.code ~ '(^|\n)[ \t]*##'),
+        'hashInCode', exists (select 1 from classwork_solutions r where r.student_id = s.id and r.code ~ '(^|\n)[ \t]*##+[ \t]'),
         'solutions', coalesce((select jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
             'passed', r.passed, 'total', r.total, 'checks', r.checks, 'checkedAt', r.checked_at,
             'solvedAt', r.solved_at, 'updatedAt', r.updated_at, 'hasCode', r.code <> '',
@@ -2412,7 +2413,7 @@ declare
   n_passed int;
   best int;
 begin
-  if t.kind <> 'code' then raise exception 'invalid_task_kind'; end if;
+  if t.kind <> 'code' and jsonb_array_length(t.tests) = 0 then raise exception 'invalid_task_kind'; end if;
   select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
       'ok', ok, 'visible', visible,
       'expected', case when visible then x->>'output' end)) order by n), '[]'::jsonb),
@@ -2583,7 +2584,7 @@ language sql stable security definer set search_path = public as $$
     from classwork_students st
     cross join classwork_tasks t
     left join classwork_solutions r on r.student_id = st.id and r.task_id = t.id
-    where st.classwork_id = p_id and t.classwork_id = p_id and t.kind = 'code'
+    where st.classwork_id = p_id and t.classwork_id = p_id and jsonb_array_length(t.tests) > 0
   ), tot as (
     select sid, name, sum(score)::int as score,
       count(*) filter (where n > 0 and best_passed >= n)::int as solved,

@@ -216,6 +216,73 @@ const GameKit = (() => {
     return { node, run, stop, snapshot: () => (isMine() ? Runner.snapshot() : Promise.resolve(null)), running: () => isMine() && Runner.isRunning(), log };
   }
 
+  // ---------- проверка тестами (хакатон) ----------
+  // Отдельный поток, чтобы проверка не мешала запущенной игре. Тест, который думает дольше
+  // TEST_TIMEOUT_MS (например, while True), останавливаем вместе с потоком.
+  const TEST_TIMEOUT_MS = 5000;
+  const Tester = {
+    worker: null, ready: null, seq: 0, wait: null,
+    spawn() {
+      const w = this.worker = new Worker('game-worker.js' + VER);
+      this.ready = new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error(t('err_code_load_failed') + ' (timeout)')), LOAD_TIMEOUT_MS);
+        w.onmessage = (e) => {
+          const m = e.data;
+          if (m.type === 'ready') { clearTimeout(timer); resolve(); }
+          else if (m.type === 'fatal') { clearTimeout(timer); reject(new Error(t('err_code_load_failed') + ' (' + m.msg + ')')); }
+          else if (m.type === 'testResult' && this.wait && this.wait.id === m.id) this.wait.done({ output: m.output, error: m.error, timeout: false });
+          else if (m.type === 'error' && this.wait) this.wait.done({ output: '', error: m.msg, timeout: false });
+        };
+        w.onerror = (e) => { clearTimeout(timer); reject(new Error(e.message || 'worker error')); };
+      });
+      this.ready.catch(() => {});
+      w.postMessage({ type: 'init', indexURL: PYODIDE_URL, engineUrl: ABS('game-engine.py' + VER) });
+    },
+    kill() { try { this.worker && this.worker.terminate(); } catch {} this.worker = null; this.ready = null; },
+    async one(code, test) {
+      if (!this.worker) this.spawn();
+      try { await this.ready; } catch (e) { this.kill(); throw e; }
+      const id = ++this.seq;
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => { this.wait = null; this.kill(); resolve({ output: '', error: '', timeout: true }); }, TEST_TIMEOUT_MS);
+        this.wait = { id, done: (r) => { clearTimeout(timer); this.wait = null; resolve(r); } };
+        this.worker.postMessage({ type: 'test', id, code, driver: test.code || '', input: test.input || '' });
+      });
+    },
+  };
+  // runTests(code, tests, onStatus) → { compileError: '', results: [{ output, error, timeout }] } — как CodeRunner.runTests.
+  let testChain = Promise.resolve();
+  function runTests(code, tests, onStatus = () => {}) {
+    const job = async () => {
+      onStatus(Tester.worker ? 'code_running' : 'code_loading_python');
+      const results = [];
+      for (const test of tests) {
+        results.push(await Tester.one(code, test));
+        onStatus('code_running');
+      }
+      return { compileError: '', results };
+    };
+    const p = testChain.then(job, job);
+    testChain = p.catch(() => {});
+    return p;
+  }
+
+  // ---------- панель спрайтов ----------
+  // Все встроенные картинки с именами; нажатие вставляет имя в редактор (onPick) — без копирования.
+  function spritePanel(onPick, open = true) {
+    const items = Object.keys(GAME_SPRITES).map((name) => {
+      const sheet = makeSpriteSheet(GAME_SPRITES[name], (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h }));
+      const cv = Object.assign(document.createElement('canvas'), { width: 32, height: 32, className: 'gm-sprite-img' });
+      const x = cv.getContext('2d');
+      x.imageSmoothingEnabled = false;
+      x.drawImage(sheet.img, 0, 0, 8, 8, 0, 0, 32, 32);
+      return el('button', { type: 'button', class: 'gm-sprite', title: t('gm_sprite_insert'), onclick: () => onPick && onPick('"' + name + '"') },
+        cv, el('code', {}, name), sheet.frames > 1 ? el('span', { class: 'muted small' }, t('gm_sprite_frames').replace('{n}', sheet.frames)) : null);
+    });
+    return el('details', { class: 'gm-sprites', open: !!open }, el('summary', {}, '🖼 ' + t('gm_sprites')),
+      el('p', { class: 'muted small', style: 'margin:4px 0' }, t('gm_sprites_hint')), el('div', { class: 'gm-sprite-grid' }, items));
+  }
+
   // Заранее скачать Python, пока ученик читает условие.
   function warm() { setTimeout(() => { Runner.ensure().catch(() => {}); }, 800); }
 
@@ -231,7 +298,7 @@ const GameKit = (() => {
     ['TileMap(rows, tile, legend, solid)  find("P")  replace("P", ".")  blocked(x, y, w, h)', 'gm_cs_map'],
     ['screen.text  rect  circle  line  image(name, x, y, w, h)', 'gm_cs_screen'],
     ['rand(a, b)  randint(a, b)  choice(list)', 'gm_cs_helpers'],
-    ['hero  hero_walk  enemy  coin  wall', 'gm_cs_images'],
+    [Object.keys(GAME_SPRITES).join('  '), 'gm_cs_images'],
     ['left right up down space enter a..z', 'gm_cs_keynames'],
   ];
   function cheatSheet(open) {
@@ -812,5 +879,5 @@ MyGame().run()
       step(5, TASKS.inherit, ['parent', 'poly']), step(6, STARTERS.blank, ['classes', 'enc', 'parent', 'poly', 'static'])];
   }
 
-  return { BADGES, analyze, badgesView, stage, warm, cheatSheet, STARTERS, TASKS, STARTER_ORDER, starterName, starterSelect, jamLesson, Runner };
+  return { BADGES, analyze, badgesView, stage, warm, cheatSheet, runTests, spritePanel, STARTERS, TASKS, STARTER_ORDER, starterName, starterSelect, jamLesson, Runner };
 })();

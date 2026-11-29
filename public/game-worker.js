@@ -9,32 +9,41 @@ let pressed = new Set();
 let beatCount = 0;
 const post = (m) => postMessage(m);
 
-// ---------- встроенные пиксельные картинки: hero, hero_walk, enemy, coin, wall ----------
-function makeSheet(frames, pal) {
-  const n = frames.length;
-  const c = new OffscreenCanvas(8 * n, 8);
-  const x = c.getContext('2d');
-  frames.forEach((rows, f) => rows.forEach((row, y) => [...row].forEach((ch, xx) => {
-    const col = pal[ch];
-    if (col) { x.fillStyle = col; x.fillRect(f * 8 + xx, y, 1, 1); }
-  })));
-  return { img: c, fw: 8, fh: 8, cols: n, frames: n };
-}
-const HERO_TOP = ['..hhhh..', '.hhhhhh.', '.hwkhwk.', '.hhhhhh.', 'abbbbbba', '.bbbbbb.'];
-const LEGS = [['..l..l..', '..l..l..'], ['.l....l.', 'l......l'], ['..l..l..', '..l..l..'], ['..ll.ll.', '..l..l..']];
-const HERO_PAL = { h: '#4cc9f0', w: '#ffffff', k: '#0b1020', b: '#3a86ff', a: '#4cc9f0', l: '#1d3557' };
-const BUILTIN = {
-  hero: { pal: HERO_PAL, frames: [HERO_TOP.concat(LEGS[0])] },
-  hero_walk: { pal: HERO_PAL, frames: LEGS.map((l) => HERO_TOP.concat(l)) },
-  enemy: { pal: { r: '#ff4d6d', w: '#ffffff', k: '#0b1020' }, frames: [['........', '..rrrr..', '.rrrrrr.', 'rrwkrwkr', 'rrrrrrrr', 'rrrrrrrr', '.rrrrrr.', '........']] },
-  coin: { pal: { g: '#ffd166', h: '#fff3b0' }, frames: [['..gggg..', '.gggggg.', 'ggghhggg', 'ggghhggg', 'gggggggg', 'gggggggg', '.gggggg.', '..gggg..']] },
-  wall: { pal: { k: '#5c6b8a', m: '#1b263b' }, frames: [['kkkkkkkm', 'kkkkkkkm', 'mmmmmmmm', 'kkmkkkkk', 'kkmkkkkk', 'mmmmmmmm', 'kkkkkkkm', 'kkkkkkkm']] },
-};
+// ---------- встроенные пиксельные картинки: game-sprites.js (те же, что в панели «Спрайты») ----------
+importScripts('game-sprites.js' + self.location.search);
 function builtinAssets() {
   const out = {};
-  for (const name in BUILTIN) out[name] = makeSheet(BUILTIN[name].frames, BUILTIN[name].pal);
+  for (const name in GAME_SPRITES) out[name] = makeSpriteSheet(GAME_SPRITES[name], (w, h) => new OffscreenCanvas(w, h));
   return out;
 }
+
+// Проверка тестами (хакатон): код ученика выполняется с __name__ = 'solution', Game.run() ничего
+// не запускает, затем код проверки вызывает классы ученика. Холст — невидимый OffscreenCanvas.
+const TEST_PY = `
+import sys, io, traceback, engine
+def _am_game_test(code, driver, inp):
+    engine.stop_all()
+    out = io.StringIO()
+    saved = sys.stdout, sys.stderr, sys.stdin
+    sys.stdout = sys.stderr = out
+    sys.stdin = io.StringIO(inp)
+    orig_run = engine.Game.run
+    engine.Game.run = lambda self: None
+    err = ""
+    try:
+        ns = {"__name__": "solution"}
+        exec(compile(code, "game.py", "exec"), ns)
+        ns["__name__"] = "__main__"
+        exec(compile(driver, "test.py", "exec"), ns)
+    except BaseException:
+        et, ev, tb = sys.exc_info()
+        err = et.__name__ + ": " + str(ev)
+    finally:
+        engine.Game.run = orig_run
+        sys.stdout, sys.stderr, sys.stdin = saved
+        engine.stop_all()
+    return [out.getvalue(), err]
+`;
 
 // ---------- то, что движок вызывает через js.globalThis ----------
 self.getAsset = (name) => assets[name];
@@ -97,6 +106,17 @@ self.onmessage = async (ev) => {
       py.runPython('import engine\nengine.run_user_code(USER_CODE)');
       const loop = py.runPython('import engine\nbool(engine._current is not None and engine._current._running)');
       if (!loop) post({ type: 'noloop' });
+    } else if (m.type === 'test') {
+      // Один тест: { id, code, driver, input } → { type: 'testResult', id, output, error }
+      self.GAME_CANVAS = new OffscreenCanvas(640, 360);
+      keys = new Set();
+      pressed = new Set();
+      assets = builtinAssets();
+      if (!self._testReady) { py.runPython(TEST_PY); self._testReady = true; }
+      const res = py.globals.get('_am_game_test')(m.code, m.driver || '', m.input || '');
+      const [output, error] = res.toJs();
+      res.destroy();
+      post({ type: 'testResult', id: m.id, output, error });
     } else if (m.type === 'stop') {
       if (py) py.runPython('import engine\nengine.stop_all()');
     } else if (m.type === 'key') {

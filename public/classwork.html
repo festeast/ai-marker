@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="style.css">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script>
   <script src="config.js"></script><script src="i18n.js"></script><script src="app.js"></script>
-  <script src="code-runner.js"></script><script src="game-runtime.js"></script>
+  <script src="code-runner.js"></script><script src="game-sprites.js"></script><script src="game-runtime.js"></script>
 </head>
 <body>
   <header><div class="wrap"><a class="brand" href="index.html" data-i18n="app_name"></a><span class="row"><span class="muted" id="who"></span></span></div></header>
@@ -130,7 +130,7 @@
     // ---------- список задач ----------
     function statusOf(tk) {
       const sol = data.solutions[tk.id];
-      if (tk.kind === 'game') {
+      if (tk.kind === 'game' && !hack) {
         if (sol && sol.solvedAt) return { icon: '✓', cls: 'solved', hint: t('gm_cell_solved') };
         if (sol && sol.publishedAt) return { icon: '🎮', cls: 'partial', hint: t('gm_cell_published') };
         if (sol && sol.code) return { icon: '✎', cls: 'writing', hint: t('cw_cell_writing') };
@@ -185,7 +185,7 @@
       const tk = current && task(current);
       if (!tk) { box.replaceChildren(el('p', { class: 'muted' }, t(data.tasks.length ? 'cw_pick_task' : 'cw_no_tasks_student'))); return; }
       document.querySelector('main').classList.toggle('gm-wide', !!tk && tk.kind === 'game');
-      if (tk.kind === 'game') { renderGameTask(box, tk); return; }
+      if (tk.kind === 'game') { if (hack) renderHackGame(box, tk); else renderGameTask(box, tk); return; }
       const i = data.tasks.indexOf(tk);
       const area = editorFor(tk);
       const examples = tk.tests.map((x, k) => ({ ...x, n: k + 1 })).filter((x) => x.visible);
@@ -208,40 +208,48 @@
       });
 
       checkBtn.addEventListener('click', async () => {
-        busy(true); status.className = 'muted'; out.replaceChildren();
-        const src = area.value;
-        try {
-          const res = await CodeRunner.runTests(tk.lang, src, tk.tests, (k) => { status.textContent = t(k); });
-          status.textContent = t('cw_checking');
-          const chk = await rpc('classwork_check', {
-            p_token: token, p_task_id: tk.id, p_code: src,
-            p_results: res.compileError ? [] : res.results.map((r) => ({ output: (r.output || '').slice(0, 20000), error: (r.error || '').slice(0, 2000), timeout: !!r.timeout })),
-            p_compile_error: res.compileError ? res.compileError.slice(0, 2000) : null,
-          }, 20000);
-          clearTimeout(pending.get(tk.id)); pending.delete(tk.id);
-          const sol = data.solutions[tk.id] || (data.solutions[tk.id] = {});
-          Object.assign(sol, { code: src, passed: chk.passed, total: chk.total });
-          if (chk.bestPassed != null) sol.bestPassed = chk.bestPassed;
-          if (chk.solved && !sol.solvedAt) sol.solvedAt = new Date().toISOString();
-          lastCheck.set(tk.id, { chk, res });
-          try { localStorage.setItem(draftKey(tk.id), src); } catch {}
-          setSaveState(tk.id, 'cw_saved');
-          status.textContent = '';
-          renderList();
-          if (hack) loadBoard();
-          out.replaceChildren(checkView(tk, chk, res));
-        } catch (err) {
-          status.className = 'error'; status.textContent = err.message;
-          if (err.code === 'classwork_closed') setClosed(true);
-          if (err.code === 'attempt_locked') setLocked(true);
-          if (err.code === 'hackathon_over') { data.endsAt = new Date(serverNow() - 1000).toISOString(); tickHack(); }
-        } finally { busy(false); }
+        busy(true);
+        try { await runCheck(tk, area.value, (src, onStatus) => CodeRunner.runTests(tk.lang, src, tk.tests, onStatus), status, out); } finally { busy(false); }
       });
 
       const prev = lastCheck.get(tk.id);
       if (prev) out.replaceChildren(checkView(tk, prev.chk, prev.res));
       busy(false);
+      return renderCodeBox(box, tk, i, area, examples, hidden, stdin, status, out, runBtn, checkBtn);
+    }
 
+    // Проверка скрытыми тестами: запустить у себя, отправить итог на сервер, показать результат.
+    async function runCheck(tk, src, runTests, status, out) {
+      status.className = 'muted'; out.replaceChildren();
+      try {
+        const res = await runTests(src, (k) => { status.textContent = t(k); });
+        status.textContent = t('cw_checking');
+        const chk = await rpc('classwork_check', {
+          p_token: token, p_task_id: tk.id, p_code: src,
+          p_results: res.compileError ? [] : res.results.map((r) => ({ output: (r.output || '').slice(0, 20000), error: (r.error || '').slice(0, 2000), timeout: !!r.timeout })),
+          p_compile_error: res.compileError ? res.compileError.slice(0, 2000) : null,
+        }, 20000);
+        clearTimeout(pending.get(tk.id)); pending.delete(tk.id);
+        const sol = data.solutions[tk.id] || (data.solutions[tk.id] = {});
+        Object.assign(sol, { code: src, passed: chk.passed, total: chk.total });
+        if (chk.bestPassed != null) sol.bestPassed = chk.bestPassed;
+        if (chk.solved && !sol.solvedAt) sol.solvedAt = new Date().toISOString();
+        lastCheck.set(tk.id, { chk, res });
+        try { localStorage.setItem(draftKey(tk.id), src); } catch {}
+        setSaveState(tk.id, 'cw_saved');
+        status.textContent = '';
+        renderList();
+        if (hack) loadBoard();
+        out.replaceChildren(checkView(tk, chk, res));
+      } catch (err) {
+        status.className = 'error'; status.textContent = err.message;
+        if (err.code === 'classwork_closed') setClosed(true);
+        if (err.code === 'attempt_locked') setLocked(true);
+        if (err.code === 'hackathon_over') { data.endsAt = new Date(serverNow() - 1000).toISOString(); tickHack(); }
+      }
+    }
+
+    function renderCodeBox(box, tk, i, area, examples, hidden, stdin, status, out, runBtn, checkBtn) {
       box.replaceChildren(...[
         el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, `${i + 1}. ${tk.title}`),
           el('span', { class: 'row' }, hack ? el('span', { class: 'badge hk-kind' }, t('hk_points_short').replace('{n}', tk.points)) : null,
@@ -359,6 +367,58 @@
             GameKit.cheatSheet())),
         out,
         gallery].filter(Boolean));
+    }
+
+    // Хакатон: уровень проекта-игры. Ученик пишет всю игру сам; «Проверить» запускает скрытые тесты
+    // (они создают его объекты и вызывают методы), справа — сама игра и все спрайты.
+    function renderHackGame(box, tk) {
+      const i = data.tasks.indexOf(tk);
+      const area = editorFor(tk);
+      area.rows = 24;
+      let st = stages.get(tk.id);
+      if (!st) { st = GameKit.stage({ getCode: () => area.value }); stages.set(tk.id, st); }
+      const status = el('span', { class: 'muted' });
+      const out = el('div');
+      const checkBtn = el('button', { type: 'button' }, t('cw_check'));
+      const busy = (on) => { checkBtn.disabled = on || !canSubmit(); };
+      checkBtn.addEventListener('click', async () => {
+        busy(true);
+        try { await runCheck(tk, area.value, (src, onStatus) => GameKit.runTests(src, tk.tests, onStatus), status, out); } finally { busy(false); }
+      });
+      const prev = lastCheck.get(tk.id);
+      if (prev) out.replaceChildren(checkView(tk, prev.chk, prev.res));
+      busy(false);
+      // Имя спрайта вставляется туда, где стоит курсор (без копирования и вставки).
+      const insert = (txt) => {
+        const a = area.selectionStart ?? area.value.length, b = area.selectionEnd ?? a;
+        area.focus();
+        area.setRangeText(txt, a, b, 'end');
+        area.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      // Продолжить с кода предыдущего уровня (своего).
+      const before = data.tasks[i - 1];
+      const carry = before && before.kind === 'game' ? el('button', { type: 'button', class: 'secondary small', title: t('hkp_continue_hint'), onclick: () => {
+        const code = editorFor(before).value;
+        if (!code.trim()) { status.className = 'warn'; status.textContent = t('hkp_continue_empty'); return; }
+        if (area.value.trim() && area.value !== code && !confirm(t('hkp_continue_q'))) return;
+        area.value = code; scheduleSave(tk.id, code); setSaveState(tk.id, 'cw_saving');
+      } }, t('hkp_continue').replace('{n}', i)) : null;
+
+      box.replaceChildren(...[
+        el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, `${i + 1}. ${tk.title}`),
+          el('span', { class: 'row' }, el('span', { class: 'badge hk-kind' }, t('hk_points_short').replace('{n}', tk.points)),
+            el('span', { class: 'badge gm-kind' }, '🎮 ' + t('gm_kind')))),
+        tk.text ? el('div', { class: 'sheet-text cw-statement' }, tk.text) : null,
+        el('p', { class: 'muted small' }, t('hk_tests_info').replace('{n}', tk.tests.length)),
+        el('p', { class: 'notice small' }, t('hkp_student_hint')),
+        el('div', { class: 'gm-studio' },
+          el('div', { class: 'gm-code' }, area,
+            el('div', { class: 'row spread', style: 'margin-top:8px' },
+              el('span', { class: 'row' }, checkBtn, status),
+              el('span', { class: 'muted small', id: 'save-state' }, '')),
+            carry ? el('div', { class: 'row', style: 'margin-top:8px' }, carry) : null,
+            out),
+          el('div', { class: 'gm-side' }, st.node, GameKit.spritePanel(insert, true), GameKit.cheatSheet()))].filter(Boolean));
     }
 
     // Игры одноклассников по этой задаче: можно открыть и поиграть.
@@ -542,7 +602,7 @@
       showToast.timer = setTimeout(() => { box.hidden = true; }, 3000);
     }
     // Комментарии ## в начале строки — частый признак кода, скопированного у ИИ.
-    const HASH_COMMENT = /(^|\n)[ \t]*##/;
+    const HASH_COMMENT = /(^|\n)[ \t]*##+[ \t]/; // «## текст»; ряды карты из #### не считаются
     document.addEventListener('paste', (e) => {
       if (!watchActive()) return;
       const text = (e.clipboardData && e.clipboardData.getData('text')) || '';

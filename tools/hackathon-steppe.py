@@ -83,7 +83,7 @@ Start the project: a game window with a batyr you can move across the steppe.
    • self.batyr — the Batyr at (100, 160), added to the game with self.add(...).
    • draw_ui(screen) — shows  Energy: <energy>   Respect: <respect>  in the top-left corner.
 
-Note: the game has no ending yet — it keeps running until you press Stop. Winning and losing are added in level 4.
+Note: this level has no ending yet — the game keeps running until you press Stop. The first ending comes in level 2.
 
 Why OOP: the batyr's energy and respect are protected — nobody outside the class may change them directly. Respect is earned, not set.
 """ + RULES, hints=[
@@ -137,7 +137,10 @@ Add things the batyr meets on the steppe. Keep everything from level 1.
    • places at least 3 asyks, 1 dastarkhan, 1 aksakal and 1 stone at different places;
    • in update(dt): first super().update(dt) (moves everything), then for every Gift that collides with the batyr call self.batyr.meet(gift). The batyr must not check what kind of gift it is — that is polymorphism.
 
-Note: the game has no ending yet — it keeps running until you press Stop. Winning and losing are added in level 4.
+5. The first ending
+   • asyks_left() — how many Asyk objects are still in the game (alive).
+   • At the end of update(dt): when asyks_left() is 0, set self.state = "win". The engine's Game.update stops moving everything when the state is not "play", so the game stops.
+   • When the state is "win", draw_ui shows  ЖЕҢІС! YOU WIN  in the middle of the screen.
 
 Why OOP: a new tradition or gift is added by writing a new class, without changing Batyr.
 """ + RULES, hints=[
@@ -176,9 +179,9 @@ Add rivals for national games. Keep everything from levels 1–2.
    • private __power = 15 and get_power();
    • compete(rival) — rival.lose_round(self.get_power()).
 
-4. SteppeGame places at least 2 riders and 1 palvan. Rivals move slowly (any way you like).
+4. SteppeGame places at least 2 riders and 1 palvan. Rivals move slowly (any way you like). Space: the batyr competes with every rival that touches him.
 
-Note: the game has no ending yet — it keeps running until you press Stop. Winning and losing are added in level 4.
+5. The ending now needs the contests too: the state becomes "win" only when asyks_left() is 0 AND Rival.count is 0.
 
 Why OOP: the festival keeps one shared number of rivals (static), and each national game is played in its own way (overriding).
 """ + RULES, hints=[
@@ -484,6 +487,9 @@ class SteppeGame(Game):
         self.entities = [e for e in self.entities if e.alive]
         self.check_state()
 
+    def asyks_left(self):
+        return len([e for e in self.entities if isinstance(e, Asyk) and e.alive])
+
     def check_state(self):
         if not self.batyr.can_play():
             self.state = "lose"
@@ -631,12 +637,19 @@ def game_class(gifts, rivals):
 ''' + ('''            if isinstance(e, Rival) and e.alive and e.collides(self.batyr) and self.pressed("space"):
                 self.batyr.compete(e)
 ''' if rivals else '') + '''        self.entities = [e for e in self.entities if e.alive]
+        if self.asyks_left() == 0''' + (' and Rival.count == 0' if rivals else '') + ''':
+            self.state = "win"
+
+    def asyks_left(self):
+        return len([e for e in self.entities if isinstance(e, Asyk) and e.alive])
 '''
     ui = '''
     def draw_ui(self, screen):
         screen.rect(0, 0, 330, 30, "#1d3557")
         screen.text("Energy: " + str(self.batyr.get_energy()) + "   Respect: " + str(self.batyr.get_respect()), 10, 8, 16, "#ffd166")
-'''
+''' + ('''        if self.state == "win":
+            screen.text("ЖЕҢІС! YOU WIN", 320, 160, 40, "#ffd166", "center")
+''' if gifts else '')
     return init + upd + ui + '''
 
 SteppeGame().run()
@@ -716,6 +729,22 @@ g.add(a)
 g.add(far)
 g.update(0.016)
 print(g.batyr.get_respect(), a.alive, far.alive)
+''', '''
+g = SteppeGame()
+print(g.asyks_left() >= 3, g.state)
+for e in list(g.entities):
+    if isinstance(e, Asyk):
+        g.batyr.meet(e)
+if "Rival" in globals():
+    Rival.count = 0
+g.batyr.add_respect(100)
+g.update(0.016)
+print(g.asyks_left(), g.state)
+x = g.batyr.x
+g.update(0.016)
+print(g.batyr.x == x)
+g.draw()
+print("frame ok")
 '''],
 # ---------- уровень 3 ----------
 ['''
@@ -752,6 +781,20 @@ palvans = len([e for e in g.entities if isinstance(e, Palvan)])
 print(riders >= 2, palvans >= 1, Rival.count == riders + palvans)
 p = Palvan(0, 0)
 print(hasattr(p, "_Rival__skill"), hasattr(p, "_Rival__strength"), hasattr(p, "skill"), hasattr(p, "strength"))
+''', '''
+Rival.count = 0
+g = SteppeGame()
+for e in list(g.entities):
+    if isinstance(e, Gift):
+        g.batyr.meet(e)
+g.batyr.add_respect(100)
+g.update(0.016)
+print(g.asyks_left(), g.state)
+for e in list(g.entities):
+    if isinstance(e, Rival):
+        e.lose_round(1000)
+g.update(0.016)
+print(Rival.count, g.state)
 '''],
 # ---------- уровень 4 ----------
 ['''

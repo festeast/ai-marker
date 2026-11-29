@@ -358,3 +358,19 @@ main.wrap.gm-wide { max-width: 1440px; }
 .gm-points label { color: var(--text); }
 .gm-points textarea { min-height: 60px; margin: 6px 0; }
 .gm-preview { max-width: 640px; }
+
+/* Хакатон */
+.badge.hk-kind { background: #ede7ff; color: #5b3cc4; }
+.hk-modes { max-height: none; }
+.hk-modes label > span { display: grid; gap: 2px; }
+.hk-panel { border-color: #d6cbfa; }
+.hk-clock { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); }
+.hk-clock.soon { color: var(--bad); }
+.hk-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 16px; }
+.hk-wait { text-align: center; }
+.hk-rank { font-size: 18px; white-space: nowrap; }
+table.hk-table th, table.hk-table td { padding: 6px 8px; }
+table.hk-table tr.mine td { background: #eef3ff; font-weight: 600; }
+.cw-driver { grid-column: 2 / -1; }
+.cw-driver textarea { min-height: 60px; }
+.cw-driver + div { grid-column-start: 2; }

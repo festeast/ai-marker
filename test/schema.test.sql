@@ -928,3 +928,78 @@ reset request.jwt.claim.sub;
 set role anon;
 select pg_temp.check(classwork_attempt(:'gt1')->'solutions'->(:g1)::text->>'points' = '85', 'ученик видит баллы');
 reset role;
+
+-- ---------- хакатон ----------
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select pg_temp.expect_error($$ select create_classwork('X', null, 'party') $$, 'invalid_mode');
+select create_classwork('Хакатон', '11А', 'hackathon') as hk \gset
+select (:'hk'::jsonb->>'id')::bigint as hk_id, :'hk'::jsonb->>'code' as hk_code \gset
+select pg_temp.check(:'hk'::jsonb->>'mode' = 'hackathon' and :'hk'::jsonb->>'durationMin' = '90', 'хакатон на 90 минут');
+select pg_temp.expect_error(format($$ select hackathon_control(%s, 'start') $$, :hk_id), 'no_tasks');
+select pg_temp.expect_error(format($$ select save_classwork(%s, 'Хакатон', null, '[{"title":"Игра","kind":"game"}]') $$, :hk_id), 'hackathon_code_only');
+select pg_temp.expect_error(format($$ select save_classwork(%s, 'Хакатон', null, '[{"title":"A","lang":"python","points":0,"tests":[{"input":"1","output":"1"}]}]') $$, :hk_id), 'invalid_task_points');
+select save_classwork(:hk_id, 'Хакатон', '11А', '[
+  {"title":"A","lang":"python","starter":"print(42)","points":100,
+   "tests":[{"input":"1","output":"1","visible":true},{"input":"2","output":"2"},{"input":"3","output":"3"},{"input":"4","output":"4"}]},
+  {"title":"B","lang":"python","points":50,"tests":[{"input":"","output":"ok"}]}]') as hs \gset
+select (:'hs'::jsonb->'tasks'->0->>'id')::bigint as h1, (:'hs'::jsonb->'tasks'->1->>'id')::bigint as h2 \gset
+select pg_temp.check(:'hs'::jsonb->'tasks'->0->>'starter' is null, 'в хакатоне нет заготовки кода');
+select pg_temp.check(not (:'hs'::jsonb->'tasks'->0->'tests'->0->>'visible')::boolean, 'в хакатоне нет примеров');
+select pg_temp.check(:'hs'::jsonb->'tasks'->1->>'points' = '50', 'баллы задачи');
+select save_classwork(:hk_id, 'Хакатон', '11А', (:'hs'::jsonb->'tasks') || '[{"title":"ООП","lang":"python","tests":[{"code":"print(1)","output":"1"}]},
+  {"title":"Java","lang":"java","tests":[{"code":"x","output":"1"}]}]'::jsonb) as hs2 \gset
+select pg_temp.check(:'hs2'::jsonb->'tasks'->2->'tests'->0->>'code' = 'print(1)', 'код проверки сохранён');
+select pg_temp.check(not (:'hs2'::jsonb->'tasks'->3->'tests'->0 ? 'code'), 'у Java кода проверки нет');
+select save_classwork(:hk_id, 'Хакатон', '11А', :'hs'::jsonb->'tasks');
+reset request.jwt.claim.sub;
+set role anon;
+select pg_temp.check(classwork_by_code(:'hk_code')->>'mode' = 'hackathon', 'ученик видит, что это хакатон');
+select join_classwork(:'hk_code', 'Аян') as ht1 \gset
+select join_classwork(:'hk_code', 'Бота') as ht2 \gset
+select pg_temp.check(jsonb_array_length(classwork_attempt(:'ht1')->'tasks') = 0, 'до старта задач не видно');
+select pg_temp.expect_error(format('select classwork_check(%L, %s, %L, %L)', :'ht1', :h1, 'x', '[]'), 'hackathon_not_started');
+select pg_temp.expect_error(format('select hackathon_control(%s, %L)', :hk_id, 'start'), 'unauthorized');
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select hackathon_control(:hk_id, 'start') as hst \gset
+select pg_temp.check(:'hst'::jsonb->>'startedAt' is not null and :'hst'::jsonb->>'endsAt' is not null, 'хакатон начался, есть время окончания');
+select pg_temp.expect_error(format($$ select hackathon_control(%s, 'start') $$, :hk_id), 'hackathon_started');
+reset request.jwt.claim.sub;
+set role anon;
+select classwork_attempt(:'ht1') as hatt \gset
+select pg_temp.check(jsonb_array_length(:'hatt'::jsonb->'tasks') = 2, 'после старта задачи видны');
+select pg_temp.check(not (:'hatt'::jsonb->'tasks'->0->'tests'->0 ? 'output') and :'hatt'::jsonb->'tasks'->0->>'starter' is null, 'ни примеров, ни заготовки');
+select classwork_check(:'ht1', :h1, 'a', '[{"output":"1"},{"output":"2"},{"output":"x"},{"output":"x"}]') as hc \gset
+select pg_temp.check(:'hc'::jsonb->>'score' = '50' and not (:'hc'::jsonb->'tests'->0 ? 'expected'), '2 из 4 тестов — 50 баллов, ожидание не раскрыто');
+select classwork_check(:'ht1', :h1, 'b', '[{"output":"x"},{"output":"x"},{"output":"x"},{"output":"x"}]') as hc \gset
+select pg_temp.check(:'hc'::jsonb->>'score' = '50' and :'hc'::jsonb->>'bestPassed' = '2', 'худшая попытка не уменьшает баллы');
+select classwork_check(:'ht2', :h2, 'print("ok")', '[{"output":"ok"}]');
+select classwork_check(:'ht2', :h1, 'c', '[{"output":"1"},{"output":"2"},{"output":"x"},{"output":"x"}]');
+select hackathon_board(:'ht1') as hb \gset
+select pg_temp.check(:'hb'::jsonb->0->>'name' = 'Бота' and :'hb'::jsonb->0->>'score' = '100' and :'hb'::jsonb->0->>'rank' = '1', 'Бота первая: 100 баллов');
+select pg_temp.check((:'hb'::jsonb->1->>'mine')::boolean and :'hb'::jsonb->1->>'score' = '50' and not (:'hb'::jsonb->0 ? 'studentId'), 'Аян второй, без id учеников');
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select pg_temp.check(jsonb_array_length(classwork_progress(:hk_id)->'board') = 2, 'учитель видит таблицу лидеров');
+select set_hackathon(:hk_id, 30, false);
+select hackathon_control(:hk_id, 'finish');
+reset request.jwt.claim.sub;
+set role anon;
+select pg_temp.expect_error(format('select hackathon_board(%L)', :'ht1'), 'board_off');
+-- время вышло (с запасом 30 секунд)
+reset role;
+update classworks set ends_at = now() - interval '1 minute' where id = :hk_id;
+set role anon;
+select pg_temp.expect_error(format('select classwork_check(%L, %s, %L, %L)', :'ht1', :h2, 'x', '[]'), 'hackathon_over');
+select pg_temp.expect_error(format($$ select join_classwork(%L, 'Опоздавший') $$, :'hk_code'), 'hackathon_over');
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select hackathon_control(:hk_id, 'extend', 10) as hx \gset
+select pg_temp.check((:'hx'::jsonb->>'endsAt')::timestamptz > now() + interval '9 minutes', 'продлили на 10 минут');
+select pg_temp.check(copy_classwork(:hk_id, 'Хакатон 2')->>'mode' = 'hackathon', 'копия — тоже хакатон');
+select hackathon_control(:hk_id, 'restart') as hr \gset
+select pg_temp.check(:'hr'::jsonb->>'startedAt' is null and (classwork_progress(:hk_id)->'board'->0->>'score')::int = 0, 'начали заново: результаты стёрты');
+select pg_temp.expect_error(format($$ select hackathon_control(%s, 'start') $$, :gj_id), 'not_hackathon');
+reset role;
+reset request.jwt.claim.sub;

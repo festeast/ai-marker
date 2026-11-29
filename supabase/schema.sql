@@ -1984,6 +1984,23 @@ alter table public.classwork_solutions add column if not exists published_at tim
 alter table public.classwork_solutions add column if not exists points int;
 alter table public.classwork_solutions add column if not exists note text;
 
+-- Хакатон: классная работа mode = 'hackathon'. Ученикам — только условия задач: без кода-заготовки,
+-- без примеров (все тесты скрытые). Учитель нажимает «Начать» — задачи открываются у всех сразу,
+-- идёт таймер (duration_min, null — без ограничения, пока учитель не завершит). За задачу — баллы
+-- (points) пропорционально пройденным тестам лучшей попытки; таблица лидеров по сумме баллов,
+-- при равенстве выше тот, кто раньше набрал свой результат.
+alter table public.classworks add column if not exists mode text not null default 'lesson';
+alter table public.classworks drop constraint if exists classworks_mode_check;
+alter table public.classworks add constraint classworks_mode_check check (mode in ('lesson', 'hackathon'));
+alter table public.classworks add column if not exists duration_min int;
+alter table public.classworks add column if not exists started_at timestamptz;
+alter table public.classworks add column if not exists ends_at timestamptz;
+alter table public.classworks add column if not exists show_board boolean not null default true;
+alter table public.classwork_tasks add column if not exists points int not null default 100;
+-- Лучшая попытка: сколько тестов пройдено и когда этот результат впервые достигнут.
+alter table public.classwork_solutions add column if not exists best_passed int;
+alter table public.classwork_solutions add column if not exists best_at timestamptz;
+
 alter table public.classworks enable row level security;
 alter table public.classwork_tasks enable row level security;
 alter table public.classwork_students enable row level security;
@@ -2032,7 +2049,9 @@ end $$;
 create or replace function public._classwork_json(c public.classworks) returns jsonb
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', c.id, 'title', c.title, 'className', c.class_name, 'code', c.code,
-    'isOpen', c.is_open, 'createdAt', c.created_at,
+    'isOpen', c.is_open, 'createdAt', c.created_at, 'mode', c.mode,
+    'durationMin', c.duration_min, 'startedAt', c.started_at, 'endsAt', c.ends_at, 'showBoard', c.show_board,
+    'now', now(),
     'taskCount', (select count(*) from classwork_tasks t where t.classwork_id = c.id),
     'studentCount', (select count(*) from classwork_students s where s.classwork_id = c.id))
 $$;
@@ -2040,7 +2059,7 @@ $$;
 create or replace function public._cw_tasks_json(p_id bigint) returns jsonb
 language sql stable security definer set search_path = public as $$
   select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'text', t.text, 'lang', t.lang, 'kind', t.kind,
-    'game', t.game, 'starter', t.starter, 'reference', t.reference, 'tests', t.tests) order by t.position, t.id), '[]'::jsonb)
+    'game', t.game, 'starter', t.starter, 'reference', t.reference, 'tests', t.tests, 'points', t.points) order by t.position, t.id), '[]'::jsonb)
   from classwork_tasks t where t.classwork_id = p_id
 $$;
 
@@ -2058,14 +2077,19 @@ begin
                    from classworks c where c.teacher_id = auth.uid()), '[]'::jsonb);
 end $$;
 
-create or replace function public.create_classwork(p_title text, p_class_name text default null) returns jsonb
+drop function if exists public.create_classwork(text, text);
+-- p_mode: 'lesson' — обычная классная работа, 'hackathon' — хакатон (только условия, таймер, таблица лидеров).
+create or replace function public.create_classwork(p_title text, p_class_name text default null, p_mode text default 'lesson')
+returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare c classworks;
 begin
   if auth.uid() is null then raise exception 'unauthorized'; end if;
   if coalesce(trim(p_title), '') = '' then raise exception 'title_required'; end if;
-  insert into classworks (teacher_id, title, class_name, code)
-  values (auth.uid(), left(trim(p_title), 200), nullif(left(trim(coalesce(p_class_name, '')), 50), ''), _new_code())
+  if coalesce(p_mode, 'lesson') not in ('lesson', 'hackathon') then raise exception 'invalid_mode'; end if;
+  insert into classworks (teacher_id, title, class_name, code, mode, duration_min)
+  values (auth.uid(), left(trim(p_title), 200), nullif(left(trim(coalesce(p_class_name, '')), 50), ''), _new_code(),
+          coalesce(p_mode, 'lesson'), case when p_mode = 'hackathon' then 90 end)
   returning * into c;
   return _classwork_json(c);
 end $$;
@@ -2090,6 +2114,8 @@ declare
   v_tests jsonb;
   v_kind text;
   v_game jsonb;
+  v_points int;
+  hack boolean := c.mode = 'hackathon';
 begin
   if coalesce(trim(p_title), '') = '' then raise exception 'title_required'; end if;
   if p_tasks is null or jsonb_typeof(p_tasks) <> 'array' then raise exception 'invalid_tasks'; end if;
@@ -2098,6 +2124,11 @@ begin
     if coalesce(trim(q->>'title'), '') = '' then raise exception 'task_needs_title'; end if;
     v_kind := coalesce(nullif(q->>'kind', ''), 'code');
     if v_kind not in ('code', 'game') then raise exception 'invalid_tasks'; end if;
+    -- В хакатоне только задачи с тестами, без заготовки кода и без тестов-примеров.
+    if hack and v_kind <> 'code' then raise exception 'hackathon_code_only'; end if;
+    if hack then q := q || '{"starter": null}'::jsonb; end if;
+    v_points := coalesce(case when jsonb_typeof(q->'points') = 'number' then (q->>'points')::numeric end, 100);
+    if v_points < 1 or v_points > 1000 then raise exception 'invalid_task_points'; end if;
     v_game := null;
     if v_kind = 'game' then
       q := q || '{"lang": "python", "tests": [], "reference": null}'::jsonb;
@@ -2108,11 +2139,14 @@ begin
         'gallery', coalesce((q->'game'->>'gallery')::boolean, true));
     end if;
     if coalesce(q->>'lang', '') not in ('python', 'java') then raise exception 'invalid_code_lang'; end if;
-    select coalesce(jsonb_agg(jsonb_build_object('input', left(coalesce(x->>'input', ''), 20000),
-             'output', left(coalesce(x->>'output', ''), 20000), 'visible', coalesce((x->>'visible')::boolean, false))), '[]'::jsonb)
+    -- code — «код проверки» (Python): дописывается после кода ученика и вызывает его классы (задачи ООП).
+    select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('input', left(coalesce(x->>'input', ''), 20000),
+             'output', left(coalesce(x->>'output', ''), 20000), 'visible', not hack and coalesce((x->>'visible')::boolean, false),
+             'code', case when q->>'lang' = 'python' then nullif(left(coalesce(x->>'code', ''), 20000), '') end))), '[]'::jsonb)
       into v_tests
       from jsonb_array_elements(case when jsonb_typeof(q->'tests') = 'array' then q->'tests' else '[]'::jsonb end) x
-      where jsonb_typeof(x) = 'object' and (trim(coalesce(x->>'input', '')) <> '' or trim(coalesce(x->>'output', '')) <> '');
+      where jsonb_typeof(x) = 'object' and (trim(coalesce(x->>'input', '')) <> '' or trim(coalesce(x->>'output', '')) <> ''
+        or trim(coalesce(x->>'code', '')) <> '');
     if jsonb_array_length(v_tests) = 0 and v_kind = 'code' then raise exception 'task_needs_tests'; end if;
     if jsonb_array_length(v_tests) > 50 then raise exception 'too_many_tests'; end if;
     i := i + 1;
@@ -2120,13 +2154,13 @@ begin
     if q ? 'id' and jsonb_typeof(q->'id') = 'number' then
       update classwork_tasks set position = i, title = left(trim(q->>'title'), 200), text = left(coalesce(q->>'text', ''), 20000),
         lang = q->>'lang', starter = left(q->>'starter', 20000), reference = left(q->>'reference', 50000), tests = v_tests,
-        kind = v_kind, game = v_game
+        kind = v_kind, game = v_game, points = v_points
       where id = (q->>'id')::bigint and classwork_id = c.id returning id into tid;
     end if;
     if tid is null then
-      insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game)
+      insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game, points)
       values (c.id, i, left(trim(q->>'title'), 200), left(coalesce(q->>'text', ''), 20000), q->>'lang',
-              left(q->>'starter', 20000), left(q->>'reference', 50000), v_tests, v_kind, v_game)
+              left(q->>'starter', 20000), left(q->>'reference', 50000), v_tests, v_kind, v_game, v_points)
       returning id into tid;
     end if;
     keep := keep || tid;
@@ -2160,11 +2194,12 @@ declare
   c classworks := _own_classwork(p_id);
   n classworks;
 begin
-  insert into classworks (teacher_id, title, class_name, code)
-  values (auth.uid(), left(coalesce(nullif(trim(p_title), ''), c.title), 200), c.class_name, _new_code())
+  insert into classworks (teacher_id, title, class_name, code, mode, duration_min, show_board)
+  values (auth.uid(), left(coalesce(nullif(trim(p_title), ''), c.title), 200), c.class_name, _new_code(),
+          c.mode, c.duration_min, c.show_board)
   returning * into n;
-  insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game)
-  select n.id, position, title, text, lang, starter, reference, tests, kind, game from classwork_tasks where classwork_id = c.id;
+  insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game, points)
+  select n.id, position, title, text, lang, starter, reference, tests, kind, game, points from classwork_tasks where classwork_id = c.id;
   return _classwork_json(n);
 end $$;
 
@@ -2192,7 +2227,7 @@ begin
   return jsonb_build_object(
     'classwork', _classwork_json(c),
     'tasks', coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'lang', t.lang,
-               'kind', t.kind, 'game', t.game, 'testCount', jsonb_array_length(t.tests)) order by t.position, t.id)
+               'kind', t.kind, 'game', t.game, 'testCount', jsonb_array_length(t.tests), 'points', t.points) order by t.position, t.id)
              from classwork_tasks t where t.classwork_id = c.id), '[]'::jsonb),
     'students', coalesce((select jsonb_agg(jsonb_build_object(
         'id', s.id, 'name', s.name, 'joinedAt', s.joined_at, 'lastSeen', s.last_seen,
@@ -2200,10 +2235,12 @@ begin
         'solutions', coalesce((select jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
             'passed', r.passed, 'total', r.total, 'checks', r.checks, 'checkedAt', r.checked_at,
             'solvedAt', r.solved_at, 'updatedAt', r.updated_at, 'hasCode', r.code <> '',
-            'badges', r.badges, 'bestScore', r.best_score, 'publishedAt', r.published_at, 'points', r.points)))
+            'badges', r.badges, 'bestScore', r.best_score, 'publishedAt', r.published_at, 'points', r.points,
+            'bestPassed', r.best_passed, 'bestAt', r.best_at)))
           from classwork_solutions r where r.student_id = s.id), '{}'::jsonb))
         order by s.joined_at)
-      from classwork_students s where s.classwork_id = c.id), '[]'::jsonb));
+      from classwork_students s where s.classwork_id = c.id), '[]'::jsonb))
+    || case when c.mode = 'hackathon' then jsonb_build_object('board', _hack_board(c.id)) else '{}'::jsonb end;
 end $$;
 
 -- Код ученика по задаче (для учителя).
@@ -2241,7 +2278,7 @@ declare c classworks;
 begin
   select * into c from classworks where code = upper(trim(p_code));
   if not found then raise exception 'classwork_not_found'; end if;
-  return jsonb_build_object('title', c.title, 'code', c.code, 'isOpen', c.is_open);
+  return jsonb_build_object('title', c.title, 'code', c.code, 'isOpen', c.is_open, 'mode', c.mode);
 end $$;
 
 create or replace function public.join_classwork(p_code text, p_name text) returns uuid
@@ -2253,6 +2290,7 @@ begin
   select * into c from classworks where code = upper(trim(p_code));
   if not found then raise exception 'classwork_not_found'; end if;
   if not c.is_open then raise exception 'classwork_closed'; end if;
+  if c.mode = 'hackathon' and c.ends_at is not null and c.ends_at <= now() then raise exception 'hackathon_over'; end if;
   if coalesce(trim(p_name), '') = '' then raise exception 'name_required'; end if;
   insert into classwork_students (classwork_id, name) values (c.id, left(trim(p_name), 100)) returning * into s;
   return s.token;
@@ -2264,29 +2302,43 @@ language plpgsql security definer set search_path = public as $$
 declare
   s classwork_students := _cw_student(p_token);
   c classworks;
+  hack boolean;
 begin
   select * into c from classworks where id = s.classwork_id;
+  hack := c.mode = 'hackathon';
   return jsonb_build_object(
-    'title', c.title, 'isOpen', c.is_open, 'name', s.name,
-    'tasks', coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'text', t.text, 'lang', t.lang,
-        'kind', t.kind, 'game', t.game, 'starter', t.starter,
-        'tests', coalesce((select jsonb_agg(case when (x->>'visible')::boolean
-                    then jsonb_build_object('input', x->'input', 'output', x->'output', 'visible', true)
-                    else jsonb_build_object('input', x->'input', 'visible', false) end order by n)
+    'title', c.title, 'isOpen', c.is_open, 'name', s.name, 'mode', c.mode,
+    'durationMin', c.duration_min, 'startedAt', c.started_at, 'endsAt', c.ends_at, 'showBoard', c.show_board, 'now', now(),
+    -- До старта хакатона задачи не показываем никому.
+    'tasks', case when hack and c.started_at is null then '[]'::jsonb else
+      coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'text', t.text, 'lang', t.lang,
+        'kind', t.kind, 'game', t.game, 'starter', case when hack then null else t.starter end, 'points', t.points,
+        'tests', coalesce((select jsonb_agg(case when (x->>'visible')::boolean and not hack
+                    then jsonb_strip_nulls(jsonb_build_object('input', x->'input', 'output', x->'output', 'visible', true, 'code', x->'code'))
+                    else jsonb_strip_nulls(jsonb_build_object('input', x->'input', 'visible', false, 'code', x->'code')) end order by n)
                   from jsonb_array_elements(t.tests) with ordinality as a(x, n)), '[]'::jsonb))
         order by t.position, t.id)
-      from classwork_tasks t where t.classwork_id = c.id), '[]'::jsonb),
+      from classwork_tasks t where t.classwork_id = c.id), '[]'::jsonb) end,
     'solutions', coalesce((select jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
         'code', r.code, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at,
-        'badges', r.badges, 'bestScore', r.best_score, 'publishedAt', r.published_at, 'points', r.points, 'note', r.note)))
+        'badges', r.badges, 'bestScore', r.best_score, 'publishedAt', r.published_at, 'points', r.points, 'note', r.note,
+        'bestPassed', r.best_passed)))
       from classwork_solutions r where r.student_id = s.id), '{}'::jsonb));
 end $$;
 
 create or replace function public._cw_task_for(s public.classwork_students, p_task_id bigint) returns public.classwork_tasks
 language plpgsql stable security definer set search_path = public as $$
-declare t classwork_tasks;
+declare
+  t classwork_tasks;
+  c classworks;
 begin
-  if not (select is_open from classworks where id = s.classwork_id) then raise exception 'classwork_closed'; end if;
+  select * into c from classworks where id = s.classwork_id;
+  if not c.is_open then raise exception 'classwork_closed'; end if;
+  if c.mode = 'hackathon' then
+    if c.started_at is null then raise exception 'hackathon_not_started'; end if;
+    -- 30 секунд запаса: программа ученика могла ещё выполняться, когда время вышло.
+    if c.ends_at is not null and now() > c.ends_at + interval '30 seconds' then raise exception 'hackathon_over'; end if;
+  end if;
   select * into t from classwork_tasks where id = p_task_id and classwork_id = s.classwork_id;
   if not found then raise exception 'not_found'; end if;
   return t;
@@ -2320,6 +2372,7 @@ declare
   details jsonb;
   n_total int := jsonb_array_length(t.tests);
   n_passed int;
+  best int;
 begin
   if t.kind <> 'code' then raise exception 'invalid_task_kind'; end if;
   select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -2334,15 +2387,21 @@ begin
     from jsonb_array_elements(t.tests) with ordinality as a(x, n)
     left join lateral (select res->(a.n::int - 1) as r) rr on true
   ) z;
-  insert into classwork_solutions (student_id, task_id, code, passed, total, checks, checked_at, solved_at, updated_at)
+  insert into classwork_solutions (student_id, task_id, code, passed, total, checks, checked_at, solved_at, updated_at,
+                                   best_passed, best_at)
   values (s.id, t.id, left(coalesce(p_code, ''), 50000), n_passed, n_total, 1, now(),
-          case when n_passed = n_total then now() end, now())
+          case when n_passed = n_total then now() end, now(), n_passed, case when n_passed > 0 then now() end)
   on conflict (student_id, task_id) do update set
     code = excluded.code, passed = excluded.passed, total = excluded.total,
     checks = classwork_solutions.checks + 1, checked_at = excluded.checked_at, updated_at = excluded.updated_at,
-    solved_at = coalesce(classwork_solutions.solved_at, excluded.solved_at);
+    solved_at = coalesce(classwork_solutions.solved_at, excluded.solved_at),
+    best_at = case when excluded.best_passed > coalesce(classwork_solutions.best_passed, 0) then excluded.checked_at
+                   else classwork_solutions.best_at end,
+    best_passed = greatest(classwork_solutions.best_passed, excluded.best_passed)
+  returning best_passed into best;
   return jsonb_build_object('passed', n_passed, 'total', n_total, 'tests', details,
-    'solved', n_passed = n_total);
+    'solved', n_passed = n_total, 'bestPassed', best,
+    'score', case when n_total > 0 then round(t.points * least(best, n_total)::numeric / n_total) else 0 end);
 end $$;
 
 
@@ -2466,4 +2525,97 @@ begin
   on conflict (student_id, task_id) do update set points = excluded.points, note = excluded.note
   returning * into r;
   return jsonb_build_object('points', r.points, 'note', r.note);
+end $$;
+
+
+-- ---------------------------------------------------------------------------------------------
+-- Хакатон (классная работа mode = 'hackathon'): старт, таймер и таблица лидеров.
+
+-- Таблица лидеров: по каждому ученику баллы за задачи (баллы задачи × доля тестов лучшей попытки),
+-- сумма, сколько задач решено полностью. Выше — больше баллов; при равенстве — кто раньше набрал
+-- свой результат (время последнего улучшения), потом меньше проверок.
+create or replace function public._hack_board(p_id bigint) returns jsonb
+language sql stable security definer set search_path = public as $$
+  with per as (
+    select st.id as sid, st.name, t.id as tid, r.best_passed, r.best_at, coalesce(r.checks, 0) as checks,
+      jsonb_array_length(t.tests) as n,
+      case when jsonb_array_length(t.tests) > 0 and r.best_passed is not null
+        then round(t.points * least(r.best_passed, jsonb_array_length(t.tests))::numeric / jsonb_array_length(t.tests))::int
+        else 0 end as score
+    from classwork_students st
+    cross join classwork_tasks t
+    left join classwork_solutions r on r.student_id = st.id and r.task_id = t.id
+    where st.classwork_id = p_id and t.classwork_id = p_id and t.kind = 'code'
+  ), tot as (
+    select sid, name, sum(score)::int as score,
+      count(*) filter (where n > 0 and best_passed >= n)::int as solved,
+      max(best_at) filter (where score > 0) as last_at, sum(checks)::int as checks,
+      jsonb_object_agg(tid::text, jsonb_build_object('score', score, 'passed', coalesce(best_passed, 0), 'total', n)) as tasks
+    from per group by sid, name
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('studentId', sid, 'name', name, 'rank', rk, 'score', score,
+      'solved', solved, 'lastAt', last_at, 'checks', checks, 'tasks', tasks) order by rk, name), '[]'::jsonb)
+  from (select tot.*, rank() over (order by score desc, last_at asc nulls last) as rk from tot) z
+$$;
+revoke execute on function public._hack_board(bigint) from public, anon, authenticated;
+
+-- Настройки хакатона: длительность в минутах (null — без таймера, до кнопки «Завершить») и видна ли
+-- ученикам таблица лидеров. Если хакатон уже идёт, новое время окончания считается от старта.
+create or replace function public.set_hackathon(p_id bigint, p_duration_min int, p_show_board boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c classworks := _own_classwork(p_id);
+begin
+  if c.mode <> 'hackathon' then raise exception 'not_hackathon'; end if;
+  if p_duration_min is not null and (p_duration_min < 1 or p_duration_min > 1440) then raise exception 'invalid_duration'; end if;
+  update classworks set duration_min = p_duration_min, show_board = coalesce(p_show_board, true),
+    ends_at = case when started_at is not null and (ends_at is null or ends_at > now())
+                   then case when p_duration_min is null then null else started_at + make_interval(mins => p_duration_min) end
+                   else ends_at end
+  where id = c.id returning * into c;
+  return _classwork_json(c);
+end $$;
+
+-- Управление хакатоном: 'start' — открыть задачи всем и запустить таймер; 'finish' — завершить сейчас;
+-- 'extend' — добавить p_minutes минут (и продолжить уже завершённый); 'restart' — начать заново:
+-- результаты и код учеников стираются, ученики остаются, хакатон ждёт нового старта.
+create or replace function public.hackathon_control(p_id bigint, p_action text, p_minutes int default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c classworks := _own_classwork(p_id);
+begin
+  if c.mode <> 'hackathon' then raise exception 'not_hackathon'; end if;
+  if p_action = 'start' then
+    if c.started_at is not null then raise exception 'hackathon_started'; end if;
+    if not exists (select 1 from classwork_tasks where classwork_id = c.id) then raise exception 'no_tasks'; end if;
+    update classworks set started_at = now(), is_open = true,
+      ends_at = case when duration_min is null then null else now() + make_interval(mins => duration_min) end
+    where id = c.id returning * into c;
+  elsif p_action = 'finish' then
+    if c.started_at is null then raise exception 'hackathon_not_started'; end if;
+    update classworks set ends_at = least(coalesce(ends_at, now()), now()) where id = c.id returning * into c;
+  elsif p_action = 'extend' then
+    if c.started_at is null then raise exception 'hackathon_not_started'; end if;
+    if p_minutes is null or p_minutes < 1 or p_minutes > 600 then raise exception 'invalid_duration'; end if;
+    if c.ends_at is null then raise exception 'no_time_limit'; end if;
+    update classworks set ends_at = greatest(ends_at, now()) + make_interval(mins => p_minutes) where id = c.id returning * into c;
+  elsif p_action = 'restart' then
+    delete from classwork_solutions r using classwork_students st where st.id = r.student_id and st.classwork_id = c.id;
+    update classworks set started_at = null, ends_at = null where id = c.id returning * into c;
+  else
+    raise exception 'invalid_action';
+  end if;
+  return _classwork_json(c);
+end $$;
+
+-- Таблица лидеров для ученика (без кода), если учитель её не скрыл. Видна и после окончания.
+create or replace function public.hackathon_board(p_token uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _cw_student(p_token);
+  c classworks;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  if c.mode <> 'hackathon' then raise exception 'not_hackathon'; end if;
+  if not c.show_board then raise exception 'board_off'; end if;
+  return coalesce((select jsonb_agg(x - 'studentId' - 'checks' || jsonb_build_object('mine', (x->>'studentId')::bigint = s.id) order by n)
+    from jsonb_array_elements(_hack_board(c.id)) with ordinality as a(x, n)), '[]'::jsonb);
 end $$;

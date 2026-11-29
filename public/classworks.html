@@ -20,6 +20,11 @@
         <label for="class" data-i18n="class_name"></label>
         <input type="text" id="class" maxlength="50" list="classes" style="max-width:240px" data-i18n-placeholder="class_placeholder">
         <datalist id="classes"></datalist>
+        <label data-i18n="hk_mode_label"></label>
+        <div class="check-list hk-modes">
+          <label><input type="radio" name="mode" value="lesson" checked><span><b data-i18n="hk_mode_lesson"></b><span class="muted small" data-i18n="hk_mode_lesson_hint"></span></span></label>
+          <label><input type="radio" name="mode" value="hackathon"><span><b data-i18n="hk_mode_hackathon"></b><span class="muted small" data-i18n="hk_mode_hackathon_hint"></span></span></label>
+        </div>
         <div class="error" id="err"></div>
         <button type="submit" data-i18n="create"></button>
       </form>
@@ -37,8 +42,11 @@
       if (!items.length) { list.append(el('p', { class: 'muted' }, t('cw_none'))); return; }
       const rows = items.map((x) => el('tr', {},
         el('td', {}, el('a', { href: 'classwork-edit.html?id=' + x.id }, el('b', {}, x.title)),
+          x.mode === 'hackathon' ? el('span', { class: 'badge hk-kind', style: 'margin-left:6px' }, '🏁 ' + t('hk_mode_hackathon')) : null,
           x.className ? el('span', { class: 'muted' }, ` · ${t('class_name')} ${x.className}`) : null),
-        el('td', {}, el('span', { class: 'badge ' + (x.isOpen ? 'published' : '') }, t(x.isOpen ? 'cw_open' : 'cw_closed'))),
+        el('td', {}, x.mode === 'hackathon'
+          ? el('span', { class: 'badge ' + (hkState(x) === 'running' ? 'published' : '') }, t('hk_state_' + hkState(x)))
+          : el('span', { class: 'badge ' + (x.isOpen ? 'published' : '') }, t(x.isOpen ? 'cw_open' : 'cw_closed'))),
         el('td', {}, el('code', {}, x.code)),
         el('td', { class: 'muted' }, `${t('cw_tasks')}: ${x.taskCount} · ${t('cw_students')}: ${x.studentCount}`),
         el('td', {}, el('span', { class: 'row' },
@@ -48,6 +56,12 @@
           el('button', { type: 'button', class: 'danger small', onclick: () => removeCw(x) }, t('remove')))),
       ));
       list.append(el('div', { class: 'table-scroll' }, el('table', {}, el('tbody', {}, rows))));
+    }
+    // Состояние хакатона: ждёт старта, идёт или завершён (время сверяем с часами сервера).
+    function hkState(x) {
+      if (!x.startedAt) return 'waiting';
+      if (x.endsAt && new Date(x.endsAt) <= new Date(x.now)) return 'over';
+      return 'running';
     }
     async function copyCw(x) {
       const suggested = `${x.title} ${t('copy_suffix')}`;
@@ -69,6 +83,7 @@
         const cw = await rpc('create_classwork', {
           p_title: document.getElementById('title').value,
           p_class_name: document.getElementById('class').value,
+          p_mode: document.querySelector('input[name=mode]:checked').value,
         });
         location.href = 'classwork-edit.html?id=' + cw.id;
       } catch (err) { showPageError(err); }

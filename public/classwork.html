@@ -138,8 +138,8 @@
       }
       if (hack) {
         const sc = taskScore(tk);
-        if (sol && sol.solvedAt) return { icon: `${sc}/${tk.points}`, cls: 'solved', hint: t('cw_cell_solved') };
-        if (sol && sol.total) return { icon: `${sc}/${tk.points}`, cls: sc ? 'partial' : 'writing', hint: t('hk_cell_hint').replace('{p}', sol.bestPassed ?? 0).replace('{n}', sol.total) };
+        if (sol && sol.solvedAt) return { icon: `${sc}/${taskMax(tk)}`, cls: 'solved', hint: t('cw_cell_solved') };
+        if (sol && sol.total) return { icon: `${sc}/${taskMax(tk)}`, cls: sc ? 'partial' : 'writing', hint: t('hk_cell_hint').replace('{p}', sol.bestPassed ?? 0).replace('{n}', sol.total) };
         if (sol && sol.code) return { icon: '✎', cls: 'writing', hint: t('cw_cell_writing') };
         return { icon: `${tk.points}`, cls: '', hint: t('hk_points_short').replace('{n}', tk.points) };
       }
@@ -148,11 +148,55 @@
       if (sol && sol.code) return { icon: '✎', cls: 'writing', hint: t('cw_cell_writing') };
       return { icon: '', cls: '', hint: '' };
     }
-    // Баллы за задачу в хакатоне — по лучшей попытке.
+    // Баллы за задачу в хакатоне — по лучшей попытке; открытые подсказки уменьшают максимум.
+    function hintCost(tk) {
+      const used = (data.solutions[tk.id] && data.solutions[tk.id].hintsUsed) || [];
+      return used.reduce((sum, k) => sum + (((tk.hints || [])[k] || {}).cost || 0), 0);
+    }
+    const taskMax = (tk) => Math.max(0, tk.points - hintCost(tk));
     function taskScore(tk) {
       const sol = data.solutions[tk.id];
       const n = tk.tests.length;
-      return sol && n ? Math.round(tk.points * Math.min(sol.bestPassed || 0, n) / n) : 0;
+      return sol && n ? Math.round(taskMax(tk) * Math.min(sol.bestPassed || 0, n) / n) : 0;
+    }
+
+    // Подсказки к задаче: открывает ученик сам; в хакатоне каждая стоит баллов.
+    function hintsBox(tk) {
+      const hints = tk.hints || [];
+      if (!hints.length) return null;
+      const box = el('div', { class: 'hint-student' });
+      const draw = () => {
+        const used = (data.solutions[tk.id] && data.solutions[tk.id].hintsUsed) || [];
+        box.replaceChildren(
+          el('div', { class: 'row spread' }, el('b', {}, '💡 ' + t('hints')),
+            hack ? el('span', { class: 'muted small' }, t('hint_max_now').replace('{k}', taskMax(tk)).replace('{n}', tk.points)) : null),
+          ...hints.map((h, k) => {
+            const name = h.title || t('hint_n').replace('{i}', k + 1);
+            if (used.includes(k) && h.text != null) {
+              return el('details', { class: 'hint-open', open: true }, el('summary', {}, name + (hack && h.cost ? ` (−${h.cost})` : '')),
+                el('pre', { class: 'code-view' }, h.text));
+            }
+            const btn = el('button', { type: 'button', class: 'secondary small', disabled: !canSubmit() },
+              '💡 ' + name + (hack && h.cost ? ' · ' + t('hint_cost_btn').replace('{n}', h.cost) : ''));
+            btn.addEventListener('click', async () => {
+              if (hack && h.cost && !confirm(t('hint_open_q').replace('{n}', h.cost).replace('{k}', Math.max(0, taskMax(tk) - h.cost)))) return;
+              btn.disabled = true;
+              try {
+                const res = await rpc('classwork_hint', { p_token: token, p_task_id: tk.id, p_index: k }, 15000);
+                h.text = res.text;
+                const sol = data.solutions[tk.id] || (data.solutions[tk.id] = {});
+                sol.hintsUsed = res.used;
+                draw(); renderList();
+              } catch (err) {
+                btn.disabled = false; showToast(err.message);
+                if (err.code === 'attempt_locked') setLocked(true);
+              }
+            });
+            return el('div', { style: 'margin-top:6px' }, btn);
+          }));
+      };
+      draw();
+      return box;
     }
     function renderList() {
       const solved = data.tasks.filter((tk) => data.solutions[tk.id] && data.solutions[tk.id].solvedAt).length;
@@ -260,6 +304,7 @@
           el('div', {}, el('span', { class: 'muted small' }, t('code_test_output')), el('pre', { class: 'code-view' }, x.output || ' '))))) : null,
         el('p', { class: 'muted small' }, hack ? t('hk_tests_info').replace('{n}', tk.tests.length) : t('cw_tests_info').replace('{n}', tk.tests.length).replace('{h}', hidden)),
         tk.lang === 'python' && tk.tests.some((x) => x.code) ? el('p', { class: 'notice small' }, t('oop_student_hint')) : null,
+        hintsBox(tk),
         area,
         el('div', { class: 'row spread', style: 'margin-top:8px' },
           el('span', { class: 'row' }, checkBtn, runBtn, status),
@@ -411,6 +456,7 @@
         tk.text ? el('div', { class: 'sheet-text cw-statement' }, tk.text) : null,
         el('p', { class: 'muted small' }, t('hk_tests_info').replace('{n}', tk.tests.length)),
         el('p', { class: 'notice small' }, t('hkp_student_hint')),
+        hintsBox(tk),
         el('div', { class: 'gm-studio' },
           el('div', { class: 'gm-code' }, area,
             el('div', { class: 'row spread', style: 'margin-top:8px' },
@@ -462,7 +508,7 @@
       const box = el('div', { class: 'cw-result' });
       box.append(el('p', { class: chk.solved ? 'ok cw-verdict' : 'warn cw-verdict' },
         chk.solved ? t('cw_all_passed') : t('code_tests_summary').replace('{p}', chk.passed).replace('{n}', chk.total)));
-      if (hack && chk.score != null) box.append(el('p', { class: 'muted' }, t('hk_task_score').replace('{k}', chk.score).replace('{n}', tk.points)));
+      if (hack && chk.score != null) box.append(el('p', { class: 'muted' }, t('hk_task_score').replace('{k}', chk.score).replace('{n}', chk.maxScore ?? tk.points)));
       if (res.compileError) {
         box.append(el('pre', { class: 'code-output' }, el('span', { class: 'err' }, t('code_compile_error') + ':\n' + res.compileError)));
         return box;

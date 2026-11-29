@@ -2011,6 +2011,25 @@ alter table public.classworks add column if not exists watch boolean not null de
 alter table public.classworks add column if not exists max_leaves int;
 alter table public.classworks add column if not exists paste_limit int;
 alter table public.classwork_students add column if not exists locked_at timestamptz;
+-- Подсказки к задаче: [{ "title", "text", "cost" }]. Ученик открывает подсказку сам; в хакатоне её цена
+-- (баллы) вычитается из максимума за задачу. hints_used — номера открытых подсказок (с 0).
+alter table public.classwork_tasks add column if not exists hints jsonb not null default '[]'::jsonb;
+alter table public.classwork_solutions add column if not exists hints_used int[] not null default '{}';
+
+-- Сколько баллов стоят открытые подсказки задачи.
+create or replace function public._cw_hint_cost(p_hints jsonb, p_used int[]) returns int
+language sql immutable set search_path = public as $$
+  select coalesce(sum(coalesce((h->>'cost')::int, 0)), 0)::int
+  from jsonb_array_elements(coalesce(p_hints, '[]'::jsonb)) with ordinality as a(h, n)
+  where (n - 1)::int = any(coalesce(p_used, '{}'))
+$$;
+-- Баллы за задачу в хакатоне: (баллы задачи − цена открытых подсказок) × доля тестов лучшей попытки.
+create or replace function public._cw_task_score(p_points int, p_hints jsonb, p_used int[], p_best int, p_total int) returns int
+language sql immutable set search_path = public as $$
+  select case when coalesce(p_total, 0) > 0 and p_best is not null
+    then round(greatest(0, p_points - _cw_hint_cost(p_hints, p_used)) * least(p_best, p_total)::numeric / p_total)::int
+    else 0 end
+$$;
 
 -- События ученика: leave | return | paste | lock | unlock.
 create table if not exists public.classwork_events (
@@ -2081,7 +2100,8 @@ $$;
 create or replace function public._cw_tasks_json(p_id bigint) returns jsonb
 language sql stable security definer set search_path = public as $$
   select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'text', t.text, 'lang', t.lang, 'kind', t.kind,
-    'game', t.game, 'starter', t.starter, 'reference', t.reference, 'tests', t.tests, 'points', t.points) order by t.position, t.id), '[]'::jsonb)
+    'game', t.game, 'starter', t.starter, 'reference', t.reference, 'tests', t.tests, 'points', t.points, 'hints', t.hints)
+    order by t.position, t.id), '[]'::jsonb)
   from classwork_tasks t where t.classwork_id = p_id
 $$;
 
@@ -2140,6 +2160,7 @@ declare
   v_kind text;
   v_game jsonb;
   v_points int;
+  v_hints jsonb;
   hack boolean := c.mode = 'hackathon';
 begin
   if coalesce(trim(p_title), '') = '' then raise exception 'title_required'; end if;
@@ -2175,18 +2196,28 @@ begin
         or trim(coalesce(x->>'code', '')) <> '');
     if jsonb_array_length(v_tests) = 0 and (v_kind = 'code' or hack) then raise exception 'task_needs_tests'; end if;
     if jsonb_array_length(v_tests) > 50 then raise exception 'too_many_tests'; end if;
+    -- Подсказки: до 10, у каждой текст и цена 0..баллы задачи (сумма цен не больше баллов).
+    select coalesce(jsonb_agg(jsonb_build_object('title', left(coalesce(nullif(trim(h->>'title'), ''), 'Hint'), 200),
+             'text', left(h->>'text', 20000),
+             'cost', greatest(0, least(v_points, coalesce(case when jsonb_typeof(h->'cost') = 'number' then round((h->>'cost')::numeric) end, 0)))::int)
+             order by n), '[]'::jsonb)
+      into v_hints
+      from jsonb_array_elements(case when jsonb_typeof(q->'hints') = 'array' then q->'hints' else '[]'::jsonb end) with ordinality as a(h, n)
+      where jsonb_typeof(h) = 'object' and trim(coalesce(h->>'text', '')) <> '';
+    if jsonb_array_length(v_hints) > 10 then raise exception 'too_many_hints'; end if;
+    if _cw_hint_cost(v_hints, array(select generate_series(0, 9))) > v_points then raise exception 'hints_cost_too_high'; end if;
     i := i + 1;
     tid := null;
     if q ? 'id' and jsonb_typeof(q->'id') = 'number' then
       update classwork_tasks set position = i, title = left(trim(q->>'title'), 200), text = left(coalesce(q->>'text', ''), 20000),
         lang = q->>'lang', starter = left(q->>'starter', 20000), reference = left(q->>'reference', 50000), tests = v_tests,
-        kind = v_kind, game = v_game, points = v_points
+        kind = v_kind, game = v_game, points = v_points, hints = v_hints
       where id = (q->>'id')::bigint and classwork_id = c.id returning id into tid;
     end if;
     if tid is null then
-      insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game, points)
+      insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game, points, hints)
       values (c.id, i, left(trim(q->>'title'), 200), left(coalesce(q->>'text', ''), 20000), q->>'lang',
-              left(q->>'starter', 20000), left(q->>'reference', 50000), v_tests, v_kind, v_game, v_points)
+              left(q->>'starter', 20000), left(q->>'reference', 50000), v_tests, v_kind, v_game, v_points, v_hints)
       returning id into tid;
     end if;
     keep := keep || tid;
@@ -2225,8 +2256,8 @@ begin
   values (auth.uid(), left(coalesce(nullif(trim(p_title), ''), c.title), 200), c.class_name, _new_code(),
           c.mode, c.duration_min, c.show_board, c.brief, c.watch, c.max_leaves, c.paste_limit)
   returning * into n;
-  insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game, points)
-  select n.id, position, title, text, lang, starter, reference, tests, kind, game, points from classwork_tasks where classwork_id = c.id;
+  insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game, points, hints)
+  select n.id, position, title, text, lang, starter, reference, tests, kind, game, points, hints from classwork_tasks where classwork_id = c.id;
   return _classwork_json(n);
 end $$;
 
@@ -2254,7 +2285,9 @@ begin
   return jsonb_build_object(
     'classwork', _classwork_json(c),
     'tasks', coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'lang', t.lang,
-               'kind', t.kind, 'game', t.game, 'testCount', jsonb_array_length(t.tests), 'points', t.points) order by t.position, t.id)
+               'kind', t.kind, 'game', t.game, 'testCount', jsonb_array_length(t.tests), 'points', t.points,
+               'hints', (select coalesce(jsonb_agg(jsonb_build_object('title', h->>'title', 'cost', (h->>'cost')::int)), '[]'::jsonb)
+                         from jsonb_array_elements(t.hints) h)) order by t.position, t.id)
              from classwork_tasks t where t.classwork_id = c.id), '[]'::jsonb),
     'students', coalesce((select jsonb_agg(jsonb_build_object(
         'id', s.id, 'name', s.name, 'joinedAt', s.joined_at, 'lastSeen', s.last_seen,
@@ -2272,7 +2305,8 @@ begin
             'passed', r.passed, 'total', r.total, 'checks', r.checks, 'checkedAt', r.checked_at,
             'solvedAt', r.solved_at, 'updatedAt', r.updated_at, 'hasCode', r.code <> '',
             'badges', r.badges, 'bestScore', r.best_score, 'publishedAt', r.published_at, 'points', r.points,
-            'bestPassed', r.best_passed, 'bestAt', r.best_at)))
+            'bestPassed', r.best_passed, 'bestAt', r.best_at,
+            'hintsUsed', case when cardinality(r.hints_used) > 0 then to_jsonb(r.hints_used) end)))
           from classwork_solutions r where r.student_id = s.id), '{}'::jsonb))
         order by s.joined_at)
       from classwork_students s where s.classwork_id = c.id), '[]'::jsonb))
@@ -2351,6 +2385,11 @@ begin
     'tasks', case when hack and c.started_at is null then '[]'::jsonb else
       coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'text', t.text, 'lang', t.lang,
         'kind', t.kind, 'game', t.game, 'starter', case when hack then null else t.starter end, 'points', t.points,
+        -- Подсказки: название и цена; текст — только у открытых.
+        'hints', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('title', h->>'title', 'cost', (h->>'cost')::int,
+                    'text', case when (n - 1)::int = any(coalesce(u.used, '{}')) then h->>'text' end)) order by n), '[]'::jsonb)
+                  from jsonb_array_elements(t.hints) with ordinality as a(h, n)
+                  left join lateral (select r.hints_used as used from classwork_solutions r where r.student_id = s.id and r.task_id = t.id) u on true),
         'tests', coalesce((select jsonb_agg(case when (x->>'visible')::boolean and not hack
                     then jsonb_strip_nulls(jsonb_build_object('input', x->'input', 'output', x->'output', 'visible', true, 'code', x->'code'))
                     else jsonb_strip_nulls(jsonb_build_object('input', x->'input', 'visible', false, 'code', x->'code')) end order by n)
@@ -2360,7 +2399,7 @@ begin
     'solutions', coalesce((select jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
         'code', r.code, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at,
         'badges', r.badges, 'bestScore', r.best_score, 'publishedAt', r.published_at, 'points', r.points, 'note', r.note,
-        'bestPassed', r.best_passed)))
+        'bestPassed', r.best_passed, 'hintsUsed', case when cardinality(r.hints_used) > 0 then to_jsonb(r.hints_used) end)))
       from classwork_solutions r where r.student_id = s.id), '{}'::jsonb));
 end $$;
 
@@ -2412,6 +2451,7 @@ declare
   n_total int := jsonb_array_length(t.tests);
   n_passed int;
   best int;
+  used int[];
 begin
   if t.kind <> 'code' and jsonb_array_length(t.tests) = 0 then raise exception 'invalid_task_kind'; end if;
   select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
@@ -2437,12 +2477,34 @@ begin
     best_at = case when excluded.best_passed > coalesce(classwork_solutions.best_passed, 0) then excluded.checked_at
                    else classwork_solutions.best_at end,
     best_passed = greatest(classwork_solutions.best_passed, excluded.best_passed)
-  returning best_passed into best;
+  returning best_passed, hints_used into best, used;
   return jsonb_build_object('passed', n_passed, 'total', n_total, 'tests', details,
     'solved', n_passed = n_total, 'bestPassed', best,
-    'score', case when n_total > 0 then round(t.points * least(best, n_total)::numeric / n_total) else 0 end);
+    'score', _cw_task_score(t.points, t.hints, used, best, n_total),
+    'maxScore', greatest(0, t.points - _cw_hint_cost(t.hints, used)));
 end $$;
 
+
+-- Открыть подсказку (номер с 0). Повторное открытие ничего не стоит. Возвращает её текст,
+-- номера открытых подсказок и сколько баллов теперь можно получить за задачу.
+create or replace function public.classwork_hint(p_token uuid, p_task_id bigint, p_index int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _cw_student(p_token);
+  t classwork_tasks := _cw_task_for(s, p_task_id);
+  used int[];
+begin
+  if p_index is null or p_index < 0 or p_index >= jsonb_array_length(t.hints) then raise exception 'not_found'; end if;
+  insert into classwork_solutions (student_id, task_id, code, hints_used) values (s.id, t.id, '', array[p_index])
+  on conflict (student_id, task_id) do update set hints_used =
+    case when p_index = any(classwork_solutions.hints_used) then classwork_solutions.hints_used
+         else classwork_solutions.hints_used || p_index end
+  returning hints_used into used;
+  insert into classwork_events (student_id, type, detail)
+  values (s.id, 'hint', jsonb_build_object('taskId', t.id, 'index', p_index, 'cost', (t.hints->p_index->>'cost')::int));
+  return jsonb_build_object('text', t.hints->p_index->>'text', 'used', to_jsonb(used),
+    'maxScore', greatest(0, t.points - _cw_hint_cost(t.hints, used)));
+end $$;
 
 -- ---------------------------------------------------------------------------------------------
 -- Игры (ООП) в классной работе — задачи kind = 'game'.
@@ -2578,9 +2640,8 @@ language sql stable security definer set search_path = public as $$
   with per as (
     select st.id as sid, st.name, t.id as tid, r.best_passed, r.best_at, coalesce(r.checks, 0) as checks,
       jsonb_array_length(t.tests) as n,
-      case when jsonb_array_length(t.tests) > 0 and r.best_passed is not null
-        then round(t.points * least(r.best_passed, jsonb_array_length(t.tests))::numeric / jsonb_array_length(t.tests))::int
-        else 0 end as score
+      _cw_task_score(t.points, t.hints, r.hints_used, r.best_passed, jsonb_array_length(t.tests)) as score,
+      coalesce(cardinality(r.hints_used), 0) as hints
     from classwork_students st
     cross join classwork_tasks t
     left join classwork_solutions r on r.student_id = st.id and r.task_id = t.id
@@ -2589,7 +2650,7 @@ language sql stable security definer set search_path = public as $$
     select sid, name, sum(score)::int as score,
       count(*) filter (where n > 0 and best_passed >= n)::int as solved,
       max(best_at) filter (where score > 0) as last_at, sum(checks)::int as checks,
-      jsonb_object_agg(tid::text, jsonb_build_object('score', score, 'passed', coalesce(best_passed, 0), 'total', n)) as tasks
+      jsonb_object_agg(tid::text, jsonb_build_object('score', score, 'passed', coalesce(best_passed, 0), 'total', n, 'hints', hints)) as tasks
     from per group by sid, name
   )
   select coalesce(jsonb_agg(jsonb_build_object('studentId', sid, 'name', name, 'rank', rk, 'score', score,

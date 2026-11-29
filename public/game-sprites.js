@@ -33,6 +33,29 @@ const GAME_SPRITES = (() => {
     fire: { pal: { r: '#ef233c', o: '#fb8500', y: '#ffd166' }, frames: [
       ['...r....', '..rr..r.', '..ror.r.', '.rooorr.', '.royyor.', 'rroyyorr', '.rooyor.', '..rrrr..'],
       ['....r...', '.r..rr..', '.r.ror..', '.rrooor.', '.royyor.', 'rroyyorr', '.royoor.', '..rrrr..']] },
+    // Казахские национальные игры (проект хакатона «Steppe Games»)
+    batyr: { pal: { w: '#f8f9fa', k: '#212529', s: '#e0ac69', r: '#c1121f', y: '#ffd166' }, frames: [
+      ['...ww...', '..wwww..', '.kkkkkk.', '..sksk..', '.rrrrrr.', 'yrrrrrry', '.rr..rr.', '.kk..kk.']] },
+    aksakal: { pal: { p: '#5a189a', s: '#e0ac69', k: '#212529', w: '#f8f9fa', g: '#2d6a4f', b: '#5c3a12' }, frames: [
+      ['..pppp..', '..ssss..', '..sksk..', '..wwww..', '.gwwwwg.', '.gggggg.', '.gggggg.', '..b..b..']] },
+    palvan: { pal: { k: '#212529', s: '#e0ac69', b: '#1d4ed8', y: '#ffd166', d: '#343a40' }, frames: [
+      ['..kkkk..', '..ssss..', '..sksk..', 'ssbbbbss', 's.bbbb.s', '..yyyy..', '..dd.dd.', '..kk.kk.'],
+      ['..kkkk..', '..ssss..', '..sksk..', '.sbbbbs.', '.sbbbbs.', '..yyyy..', '.dd..dd.', '.kk..kk.']] },
+    rider: { pal: { s: '#e0ac69', r: '#2a9d8f', h: '#8d5524', k: '#212529' }, frames: [
+      ['....ss..', '....rr..', '...rrr.h', '.hhhhhhh', 'hhhhhhh.', 'khhhhh..', '.h.h.h..', '.h...h..'],
+      ['....ss..', '....rr..', '...rrr.h', '.hhhhhhh', 'hhhhhhh.', 'khhhhh..', 'h..h..h.', '..h...h.']] },
+    asyk: { pal: { c: '#f1e3c6', d: '#c9a66b' }, frames: [
+      ['........', '..cccc..', '.cddddc.', 'cddccddc', 'cddccddc', '.cddddc.', '..cccc..', '........']] },
+    dastarkhan: { pal: { y: '#e9a23b', r: '#c1121f', w: '#ffd166', b: '#5c3a12' }, frames: [
+      ['........', '..y.y.y.', '.yyyyyy.', 'rrrrrrrr', 'rwrwrwrw', 'rrrrrrrr', '.b....b.', '.b....b.']] },
+    yurt: { pal: { w: '#f8f9fa', r: '#c1121f', d: '#8d5524' }, frames: [
+      ['...ww...', '..wwww..', '.wwwwww.', 'rwrwrwrw', 'wwwwwwww', 'wwwddwww', 'wwwddwww', 'wwwddwww']] },
+    stone: { pal: { g: '#adb5bd', l: '#dee2e6', d: '#6c757d' }, frames: [
+      ['........', '........', '...gg...', '..gggg..', '.gglggg.', 'gggggggd', 'gggggddd', '.dddddd.']] },
+    ornament: { pal: { b: '#1d3557', y: '#ffd166' }, frames: [
+      ['bbbbbbbb', 'byybbyyb', 'bbyyyybb', 'bbbyybbb', 'bbbyybbb', 'bbyyyybb', 'byybbyyb', 'bbbbbbbb']] },
+    steppe: { pal: { f: '#4a5d23', g: '#6b8e23', y: '#dda15e' }, frames: [
+      ['ffffffff', 'fgffffyf', 'ffffffff', 'fffgffff', 'ffffffff', 'gfffffgf', 'fffyffff', 'ffffffff']] },
   };
 })();
 

@@ -1080,3 +1080,30 @@ set role authenticated;
 select pg_temp.check((classwork_progress(:gp_id)->'students'->0->>'hashInCode')::boolean, 'комментарий ## в коде виден учителю');
 reset request.jwt.claim.sub;
 reset role;
+
+-- ---------- подсказки с ценой ----------
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select pg_temp.expect_error(format('select save_classwork(%s, %L, null, %L)', :gp_id, 'Dungeon',
+  '[{"title":"L1","kind":"game","points":30,"tests":[{"code":"print(1)","output":"1"}],"hints":[{"text":"a","cost":20},{"text":"b","cost":20}]}]'), 'hints_cost_too_high');
+select save_classwork(:gp_id, 'Dungeon', null, format('[{"id":%s,"title":"L1","kind":"game","points":100,"tests":[{"code":"print(1)","output":"1"},{"code":"print(2)","output":"2"}],"hints":[{"title":"Game loop","text":"use update(dt)","cost":10},{"title":"","text":"map code","cost":30},{"text":"  "}]}]', :gp_t)::jsonb) as gph \gset
+select pg_temp.check(jsonb_array_length(:'gph'::jsonb->'tasks'->0->'hints') = 2 and :'gph'::jsonb->'tasks'->0->'hints'->1->>'title' = 'Hint', 'подсказки сохранены, пустая отброшена');
+reset request.jwt.claim.sub;
+set role anon;
+select classwork_attempt(:'gpt')->'tasks'->0->'hints' as gpa \gset
+select pg_temp.check(:'gpa'::jsonb->0->>'text' is null and :'gpa'::jsonb->0->>'cost' = '10', 'ученик не видит текст закрытой подсказки');
+select classwork_hint(:'gpt', :gp_t, 1) as gh \gset
+select pg_temp.check(:'gh'::jsonb->>'text' = 'map code' and :'gh'::jsonb->>'maxScore' = '70', 'подсказка открыта, максимум 70');
+select classwork_hint(:'gpt', :gp_t, 1) as gh \gset
+select pg_temp.check(:'gh'::jsonb->>'maxScore' = '70', 'повторное открытие бесплатно');
+select pg_temp.expect_error(format('select classwork_hint(%L, %s, 5)', :'gpt', :gp_t), 'not_found');
+select pg_temp.check(classwork_attempt(:'gpt')->'tasks'->0->'hints'->1->>'text' = 'map code', 'открытая подсказка видна после перезагрузки');
+select classwork_check(:'gpt', :gp_t, 'x', '[{"output":"1"},{"output":"2"}]') as gpc \gset
+select pg_temp.check(:'gpc'::jsonb->>'score' = '70', 'все тесты, подсказка за 30 — 70 баллов');
+select pg_temp.check(hackathon_board(:'gpt')->0->>'score' = '70', 'таблица лидеров учитывает подсказки');
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select pg_temp.check(classwork_progress(:gp_id)->'students'->0->'solutions'->(:gp_t)::text->'hintsUsed' = '[1]'::jsonb, 'учитель видит открытые подсказки');
+select pg_temp.check(classwork_progress(:gp_id)->'tasks'->0->'hints'->0->>'text' is null, 'в прогрессе без текста подсказок');
+reset request.jwt.claim.sub;
+reset role;

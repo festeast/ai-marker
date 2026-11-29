@@ -384,3 +384,12 @@ table.hk-table tr.mine td { background: #eef3ff; font-weight: 600; }
 .cw-brief { border-color: #c9d6f7; }
 .cw-locked { border-color: #f3b4b4; background: #fff6f6; text-align: center; }
 .cw-watch-note { margin-bottom: 16px; }
+/* Подсказки к задачам (в хакатоне — с ценой) */
+.hint-edit { border: 1px dashed var(--line); border-radius: 8px; padding: 8px; margin-top: 8px; }
+.hint-edit .row input[type=text] { flex: 1; min-width: 160px; }
+.hint-edit textarea { margin-top: 6px; }
+.hint-student { border: 1px solid #f2d27a; background: #fffbea; border-radius: 8px; padding: 10px 12px; margin: 8px 0; }
+.hint-open { margin-top: 6px; }
+.hint-open summary { cursor: pointer; font-weight: 600; }
+.hint-open pre { margin: 6px 0 0; white-space: pre-wrap; }
+.hint-mark { font-size: 12px; }

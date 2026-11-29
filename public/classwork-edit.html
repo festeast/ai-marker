@@ -50,6 +50,22 @@
       </div>
     </div>
 
+    <div class="card watch-panel" id="watch-panel">
+      <h2 style="margin:0">🛡 <span data-i18n="cww_title"></span></h2>
+      <p class="muted small" data-i18n="cww_hint"></p>
+      <label class="check"><input type="checkbox" id="w-on"><span data-i18n="cww_on"></span></label>
+      <div class="row" style="margin-top:8px">
+        <label class="row" style="margin:0"><span data-i18n="cww_leaves"></span>
+          <input type="number" id="w-leaves" min="1" max="100" step="1" style="width:80px;margin:0"></label>
+        <label class="row" style="margin:0"><span data-i18n="cww_paste"></span>
+          <input type="number" id="w-paste" min="20" max="100000" step="10" style="width:100px;margin:0">
+          <span class="muted" data-i18n="cww_chars"></span></label>
+        <button type="button" class="secondary small" id="w-save" data-i18n="save"></button>
+        <span class="muted small" id="w-msg"></span>
+      </div>
+      <p class="muted small" style="margin-top:4px" data-i18n="cww_fields_hint"></p>
+    </div>
+
     <div class="tabs" role="tablist">
       <button type="button" class="tab" data-tab="tasks" data-i18n="cw_tab_tasks"></button>
       <button type="button" class="tab" data-tab="progress" data-i18n="cw_tab_progress"></button>
@@ -62,6 +78,9 @@
         <label for="class" data-i18n="class_name"></label>
         <input type="text" id="class" maxlength="50" list="classes" style="max-width:240px" data-i18n-placeholder="class_placeholder">
         <datalist id="classes"></datalist>
+        <label for="brief" data-i18n="hk_brief_label"></label>
+        <textarea id="brief" rows="4" maxlength="20000" data-i18n-placeholder="hk_brief_placeholder"></textarea>
+        <p class="muted small" style="margin:4px 0 0" data-i18n="hk_brief_hint"></p>
       </div>
       <div id="tasks"></div>
       <div class="row" style="margin-bottom:16px">
@@ -95,6 +114,11 @@
     <p class="muted" id="cd-info"></p>
     <div id="cd-game"></div>
     <pre class="code-view" id="cd-code"></pre>
+  </dialog>
+
+  <dialog id="events-dialog" class="confirm-dialog wide-dialog">
+    <div class="row spread"><h3 id="ev-title" style="margin:0"></h3><button type="button" class="secondary small" id="ev-close" data-i18n="close"></button></div>
+    <div id="ev-list"></div>
   </dialog>
 
   <dialog id="games-dialog" class="confirm-dialog wide-dialog">
@@ -151,7 +175,43 @@
       document.getElementById('add-jam').hidden = hack;
       if (hack) { st.className = 'badge hk-kind'; st.textContent = '🏁 ' + t('hk_mode_hackathon'); }
       showHackPanel();
+      showWatch();
     }
+
+    // ---------- контроль учеников ----------
+    let watchDirty = false; // учитель меняет настройки и ещё не сохранил — обновление прогресса их не трогает
+    function showWatch() {
+      document.getElementById('watch-panel').classList.toggle('on', !!cw.watch);
+      if (watchDirty) return;
+      const on = document.getElementById('w-on');
+      on.checked = !!cw.watch;
+      for (const [elId, key] of [['w-leaves', 'maxLeaves'], ['w-paste', 'pasteLimit']]) {
+        const box = document.getElementById(elId);
+        if (document.activeElement !== box) box.value = cw[key] ?? '';
+        box.disabled = !on.checked;
+      }
+    }
+    ['w-leaves', 'w-paste'].forEach((elId) => document.getElementById(elId).addEventListener('input', () => { watchDirty = true; }));
+    document.getElementById('w-on').addEventListener('change', (e) => {
+      watchDirty = true;
+      // Включили впервые — подставляем строгие значения по умолчанию.
+      if (e.target.checked && !cw.watch && cw.maxLeaves == null && cw.pasteLimit == null) {
+        document.getElementById('w-leaves').value = 1;
+        document.getElementById('w-paste').value = 150;
+      }
+      document.getElementById('w-leaves').disabled = document.getElementById('w-paste').disabled = !e.target.checked;
+    });
+    document.getElementById('w-save').addEventListener('click', async () => {
+      const msg = document.getElementById('w-msg');
+      const num = (elId) => { const v = document.getElementById(elId).value.trim(); return v === '' ? null : Math.round(Number(v)); };
+      try {
+        const res = await rpc('set_classwork_watch', { p_id: id, p_watch: document.getElementById('w-on').checked,
+          p_max_leaves: num('w-leaves'), p_paste_limit: num('w-paste') });
+        watchDirty = false;
+        Object.assign(cw, res); showWatch();
+        msg.className = 'ok small'; msg.textContent = t('saved');
+      } catch (err) { msg.className = 'error small'; msg.textContent = err.message; }
+    });
 
     // ---------- хакатон: старт, таймер, завершение ----------
     const serverNow = () => Date.now() + clockOffset;
@@ -412,6 +472,7 @@
     document.getElementById('add-jam').addEventListener('click', () => { dropUntouched(); addTasks(GameKit.jamLesson()); });
     document.getElementById('title').addEventListener('input', markDirty);
     document.getElementById('class').addEventListener('input', markDirty);
+    document.getElementById('brief').addEventListener('input', markDirty);
 
     async function save() {
       const msg = document.getElementById('save-msg');
@@ -422,6 +483,7 @@
           p_id: id,
           p_title: document.getElementById('title').value,
           p_class_name: document.getElementById('class').value,
+          p_brief: document.getElementById('brief').value,
           p_tasks: tasks.map((x) => ({ ...(x.id ? { id: x.id } : {}), kind: x.kind || 'code', title: x.title, text: x.text, lang: x.lang,
             starter: hack ? null : x.starter, reference: x.reference, tests: x.tests, points: x.points ?? 100,
             ...(x.kind === 'game' ? { game: x.game } : {}) })),
@@ -587,6 +649,42 @@
     }
     document.getElementById('gd-close').addEventListener('click', () => document.getElementById('games-dialog').close());
 
+    // Клетка «Контроль»: блокировка, уходы, запрещённые вставки, ## в коде.
+    function watchCell(st) {
+      const marks = [];
+      if (st.locked) marks.push(el('span', { class: 'badge locked' }, '🔒 ' + t('cww_locked')));
+      if (st.leaves) marks.push(el('span', { class: 'badge away', title: t('cww_leaves_hint') }, '🚪 ' + st.leaves));
+      if (st.pastesLarge || st.pastesBlocked) marks.push(el('span', { class: 'badge flag', title: t('cww_paste_hint') }, '📋 ' + Math.max(st.pastesLarge, st.pastesBlocked)));
+      if (st.pastesHash || st.hashInCode) marks.push(el('span', { class: 'badge flag', title: t('cww_hash_hint') }, '## ' + (st.pastesHash || '✎')));
+      return el('td', { class: 'center' }, el('span', { class: 'row', style: 'justify-content:center;gap:4px' },
+        marks.length ? marks : el('span', { class: 'muted' }, '✓'),
+        st.locked ? el('button', { type: 'button', class: 'small', onclick: async () => {
+          try { await rpc('classwork_unlock_student', { p_student_id: st.id }); loadProgress(); } catch (err) { showPageError(err); }
+        } }, t('cww_unlock')) : null,
+        el('button', { type: 'button', class: 'secondary small', title: t('cww_events'), onclick: () => showEvents(st) }, '⋯')));
+    }
+    async function showEvents(st) {
+      const dlg = document.getElementById('events-dialog');
+      document.getElementById('ev-title').textContent = t('cww_events') + ' — ' + st.name;
+      const list = document.getElementById('ev-list');
+      list.replaceChildren(el('p', { class: 'muted' }, '…'));
+      dlg.showModal();
+      try {
+        const evs = await rpc('classwork_student_events', { p_student_id: st.id });
+        if (!evs.length) { list.replaceChildren(el('p', { class: 'muted' }, t('cww_no_events'))); return; }
+        list.replaceChildren(el('ul', { class: 'cw-tests' }, evs.map((ev) => {
+          const d = ev.detail || {};
+          let text = t('cww_ev_' + ev.type);
+          if (ev.type === 'return' && d.awayMs != null) text += ' · ' + fmtDuration(d.awayMs);
+          if (ev.type === 'paste') text = t(d.blocked ? 'cww_ev_paste_blocked' : 'cww_ev_paste').replace('{n}', d.length)
+            + (d.hash ? ' · ' + t('cww_ev_hash') : '');
+          return el('li', { class: ev.type === 'lock' || d.blocked ? 'error' : '' }, el('span', { class: 'muted small' }, fmtTime(ev.at) + ' '), text,
+            d.snippet ? el('pre', { class: 'code-view small' }, d.snippet) : null);
+        })));
+      } catch (err) { list.replaceChildren(el('p', { class: 'error' }, err.message)); }
+    }
+    document.getElementById('ev-close').addEventListener('click', () => document.getElementById('events-dialog').close());
+
     const medal = (rank) => ({ 1: '🥇', 2: '🥈', 3: '🥉' }[rank] || String(rank));
 
     async function loadProgress() {
@@ -600,12 +698,15 @@
         // Хакатон: ученики по местам в таблице лидеров.
         const board = p.board ? new Map(p.board.map((b) => [b.studentId, b])) : null;
         if (board) p.students.sort((a, b) => (board.get(a.id)?.rank ?? 1e9) - (board.get(b.id)?.rank ?? 1e9));
+        // Колонка «Контроль» — когда контроль включён или по ученикам уже есть события.
+        const watched = cw.watch || p.students.some((st) => st.leaves || st.pastesBlocked || st.pastesHash || st.locked || st.hashInCode);
         const maxScore = p.tasks.reduce((sum, task) => sum + (task.kind === 'code' ? task.points || 0 : 0), 0);
         const solvedBy = p.tasks.map((task) => p.students.filter((s) => s.solutions[task.id] && s.solutions[task.id].solvedAt).length);
         const head = el('tr', {}, board ? el('th', { class: 'center' }, t('hk_place')) : null, el('th', {}, t('cw_student')),
           ...p.tasks.map((task, k) => el('th', { class: 'center', title: task.title }, `${k + 1}${task.kind === 'game' ? ' 🎮' : ''}`, el('br'),
             el('span', { class: 'muted small' }, board ? t('hk_points_short').replace('{n}', task.points) : task.title.slice(0, 16)))),
-          el('th', { class: 'center' }, t('cw_solved')), board ? el('th', { class: 'center' }, t('hk_score')) : null, el('th', {}));
+          el('th', { class: 'center' }, t('cw_solved')), board ? el('th', { class: 'center' }, t('hk_score')) : null,
+          watched ? el('th', { class: 'center' }, t('cww_col')) : null, el('th', {}));
         const rows = p.students.map((s) => {
           const solved = p.tasks.filter((task) => s.solutions[task.id] && s.solutions[task.id].solvedAt).length;
           const b = board && board.get(s.id);
@@ -616,13 +717,15 @@
             el('td', { class: 'center' }, el('b', {}, `${solved}/${p.tasks.length}`)),
             board ? el('td', { class: 'center', title: b && b.lastAt ? t('hk_last_at').replace('{time}', fmtTime(b.lastAt)) : '' },
               el('b', {}, `${b ? b.score : 0}`), el('span', { class: 'muted small' }, ` / ${maxScore}`)) : null,
+            watched ? watchCell(s) : null,
             el('td', {}, el('button', { type: 'button', class: 'danger small', title: t('remove'), onclick: async () => {
               if (!confirm(t('cw_student_delete_q').replace('{name}', s.name))) return;
               try { await rpc('delete_classwork_student', { p_student_id: s.id }); loadProgress(); } catch (err) { showPageError(err); }
             } }, '×')));
         });
         const foot = el('tr', {}, board ? el('td', {}) : null, el('td', { class: 'muted' }, t('cw_solved_by')),
-          ...solvedBy.map((n) => el('td', { class: 'center muted' }, `${n}/${p.students.length}`)), el('td', {}), board ? el('td', {}) : null, el('td', {}));
+          ...solvedBy.map((n) => el('td', { class: 'center muted' }, `${n}/${p.students.length}`)), el('td', {}), board ? el('td', {}) : null,
+          watched ? el('td', {}) : null, el('td', {}));
         const gameTasks = p.tasks.filter((task) => task.kind === 'game' && p.students.some((st) => st.solutions[task.id] && st.solutions[task.id].publishedAt));
         box.replaceChildren(...[
           gameTasks.length ? el('div', { class: 'row', style: 'margin-bottom:8px' }, gameTasks.map((task) => el('button', { type: 'button', class: 'secondary small',
@@ -648,6 +751,7 @@
       tasks = cw.tasks;
       document.getElementById('title').value = cw.title;
       document.getElementById('class').value = cw.className || '';
+      document.getElementById('brief').value = cw.brief || '';
       showHeader();
       renderTasks();
       const hash = location.hash.slice(1);

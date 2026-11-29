@@ -26,6 +26,15 @@
       <span id="hk-state"></span>
       <span class="hk-clock" id="hk-clock"></span>
     </div>
+    <div class="notice cw-watch-note" id="watch-note" hidden></div>
+    <div class="card cw-locked" id="locked" hidden>
+      <h2>🔒 <span data-i18n="cww_locked_title"></span></h2>
+      <p data-i18n="cww_locked_text"></p>
+    </div>
+    <div class="card cw-brief" id="brief" hidden>
+      <h2 style="margin:0 0 8px">🎯 <span data-i18n="hk_brief_title"></span></h2>
+      <div class="sheet-text" id="brief-text"></div>
+    </div>
     <div class="card hk-wait" id="hk-wait" hidden>
       <h2 data-i18n="hk_wait_title"></h2>
       <p class="muted" data-i18n="hk_wait_text"></p>
@@ -44,6 +53,7 @@
     </div>
     <div class="error" id="err"></div>
   </main>
+  <div class="strict-toast" id="toast" role="alert" hidden></div>
   <dialog id="play-dialog" class="confirm-dialog wide-dialog">
     <div class="row spread"><h3 id="pd-title" style="margin:0"></h3><button type="button" class="secondary small" id="pd-close" data-i18n="close"></button></div>
     <div id="pd-stage"></div>
@@ -84,6 +94,7 @@
         setSaveState(taskId, 'cw_saved');
       } catch (err) {
         if (err.code === 'classwork_closed') setClosed(true);
+        if (err.code === 'attempt_locked') setLocked(true);
         setSaveState(taskId, 'cw_saved_local');
       }
     }
@@ -222,6 +233,7 @@
         } catch (err) {
           status.className = 'error'; status.textContent = err.message;
           if (err.code === 'classwork_closed') setClosed(true);
+          if (err.code === 'attempt_locked') setLocked(true);
           if (err.code === 'hackathon_over') { data.endsAt = new Date(serverNow() - 1000).toISOString(); tickHack(); }
         } finally { busy(false); }
       });
@@ -421,7 +433,7 @@
       if (data.endsAt && Date.parse(data.endsAt) <= serverNow()) return 'over';
       return 'running';
     }
-    const canSubmit = () => data.isOpen && (!hack || hkState() === 'running');
+    const canSubmit = () => data.isOpen && !data.locked && (!hack || hkState() === 'running');
     function fmtLeft(ms) {
       const sec = Math.max(0, Math.floor(ms / 1000));
       const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60;
@@ -432,8 +444,8 @@
       if (!hack) return;
       const state = hkState();
       document.getElementById('hk-bar').hidden = state === 'waiting';
-      document.getElementById('hk-wait').hidden = state !== 'waiting';
-      document.getElementById('work').hidden = state === 'waiting';
+      document.getElementById('hk-wait').hidden = state !== 'waiting' || !!data.locked;
+      document.getElementById('work').hidden = state === 'waiting' || !!data.locked;
       const left = data.endsAt ? Date.parse(data.endsAt) - serverNow() : null;
       const st = document.getElementById('hk-state');
       st.className = state === 'over' ? 'warn' : '';
@@ -476,6 +488,82 @@
     }
     document.getElementById('hk-board-refresh').addEventListener('click', loadBoard);
 
+    // ---------- описание и контроль (уходы со страницы, вставки) ----------
+    function showBrief() {
+      const box = document.getElementById('brief');
+      box.hidden = !data.brief || !!data.locked || (hack && hkState() === 'waiting');
+      document.getElementById('brief-text').textContent = data.brief || '';
+    }
+    function showWatchNote() {
+      const note = document.getElementById('watch-note');
+      note.hidden = !data.watch || !!data.locked;
+      if (note.hidden) return;
+      const parts = [t('cww_note_on')];
+      parts.push(data.maxLeaves ? t('cww_note_leaves').replace('{n}', data.maxLeaves) : t('cww_note_leaves_log'));
+      if (data.pasteLimit) parts.push(t('cww_note_paste').replace('{n}', data.pasteLimit));
+      parts.push(t('cww_note_hash'));
+      note.textContent = parts.join(' ');
+    }
+    function setLocked(on) {
+      data.locked = !!on;
+      document.getElementById('locked').hidden = !on;
+      document.getElementById('work').hidden = !!on || (hack && hkState() === 'waiting');
+      if (hack) tickHack();
+      showBrief(); showWatchNote();
+      if (current) renderTask();
+    }
+    const watchActive = () => data && data.watch && data.isOpen && !data.locked && (!hack || hkState() === 'running');
+    async function sendWatch(type, detail) {
+      try {
+        const locked = await rpc('classwork_event', { p_token: token, p_type: type, p_detail: detail }, 10000);
+        if (locked && !data.locked) setLocked(true);
+      } catch (err) { if (err.code === 'attempt_locked') setLocked(true); }
+    }
+    let awayAt = null;
+    function markAway(reason) {
+      if (!watchActive() || awayAt) return;
+      awayAt = Date.now();
+      sendWatch('leave', { reason });
+    }
+    function markBack() {
+      if (!awayAt) return;
+      const ms = Date.now() - awayAt;
+      awayAt = null;
+      sendWatch('return', { awayMs: ms });
+    }
+    document.addEventListener('visibilitychange', () => (document.hidden ? markAway('hidden') : markBack()));
+    window.addEventListener('blur', () => markAway('blur'));
+    window.addEventListener('focus', markBack);
+    function showToast(text) {
+      const box = document.getElementById('toast');
+      box.textContent = text;
+      box.hidden = false;
+      clearTimeout(showToast.timer);
+      showToast.timer = setTimeout(() => { box.hidden = true; }, 3000);
+    }
+    // Комментарии ## в начале строки — частый признак кода, скопированного у ИИ.
+    const HASH_COMMENT = /(^|\n)[ \t]*##/;
+    document.addEventListener('paste', (e) => {
+      if (!watchActive()) return;
+      const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
+      const hash = HASH_COMMENT.test(text);
+      const large = !!data.pasteLimit && text.length >= data.pasteLimit;
+      const blocked = hash || large;
+      if (blocked) {
+        e.preventDefault();
+        showToast(hash ? t('cww_toast_hash') : t('cww_toast_large').replace('{n}', data.pasteLimit));
+      }
+      if (blocked || text.length >= 20) sendWatch('paste', { length: text.length, blocked, hash, taskId: current, text: text.slice(0, 500) });
+    }, true);
+    document.addEventListener('drop', (e) => {
+      if (!watchActive()) return;
+      const text = (e.dataTransfer && e.dataTransfer.getData('text')) || '';
+      if (!text) return;
+      e.preventDefault();
+      showToast(t('cww_toast_drop'));
+      sendWatch('paste', { length: text.length, blocked: true, hash: HASH_COMMENT.test(text), taskId: current, text: text.slice(0, 500) });
+    }, true);
+
     function setClosed(closed) {
       data.isOpen = !closed;
       document.getElementById('closed').hidden = !closed;
@@ -490,6 +578,10 @@
       document.getElementById('who').textContent = data.name;
       document.getElementById('work').hidden = false;
       document.getElementById('closed').hidden = data.isOpen;
+      showBrief(); showWatchNote();
+      if (data.locked) setLocked(true);
+      // Заблокированный ученик ждёт разблокировки: проверяем чаще.
+      setInterval(() => { if (data.locked) refresh(true); }, 5000);
       if (hack) {
         document.title = '🏁 ' + document.title;
         tickHack();
@@ -514,7 +606,10 @@
         const fresh = await rpc('classwork_attempt', { p_token: token }, 15000);
         if (fresh.now) clockOffset = Date.parse(fresh.now) - Date.now();
         const hackChanged = hack && (fresh.startedAt !== data.startedAt || fresh.endsAt !== data.endsAt || fresh.showBoard !== data.showBoard);
-        Object.assign(data, { startedAt: fresh.startedAt, endsAt: fresh.endsAt, showBoard: fresh.showBoard, durationMin: fresh.durationMin });
+        Object.assign(data, { startedAt: fresh.startedAt, endsAt: fresh.endsAt, showBoard: fresh.showBoard, durationMin: fresh.durationMin,
+          brief: fresh.brief, watch: fresh.watch, maxLeaves: fresh.maxLeaves, pasteLimit: fresh.pasteLimit });
+        if (!!fresh.locked !== !!data.locked) setLocked(fresh.locked);
+        showBrief(); showWatchNote();
         const changed = JSON.stringify(fresh.tasks) !== JSON.stringify(data.tasks);
         const wasOpen = data.isOpen;
         // Учитель поставил баллы или написал комментарий к игре — показываем сразу.

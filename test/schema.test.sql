@@ -1003,3 +1003,50 @@ select pg_temp.check(:'hr'::jsonb->>'startedAt' is null and (classwork_progress(
 select pg_temp.expect_error(format($$ select hackathon_control(%s, 'start') $$, :gj_id), 'not_hackathon');
 reset role;
 reset request.jwt.claim.sub;
+
+-- ---------- контроль учеников и описание ----------
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select create_classwork('Контроль', null, 'hackathon') as wc \gset
+select (:'wc'::jsonb->>'id')::bigint as wc_id, :'wc'::jsonb->>'code' as wc_code \gset
+select save_classwork(:wc_id, 'Контроль', null, '[{"title":"A","lang":"python","tests":[{"input":"1","output":"1"}]}]',
+  'Сделайте консольный магазин') as ws \gset
+select (:'ws'::jsonb->'tasks'->0->>'id')::bigint as wt \gset
+select pg_temp.check(:'ws'::jsonb->>'brief' = 'Сделайте консольный магазин', 'описание сохранено');
+select pg_temp.check(save_classwork(:wc_id, 'Контроль', null, :'ws'::jsonb->'tasks')->>'brief' = 'Сделайте консольный магазин', 'null не стирает описание');
+select pg_temp.expect_error(format('select set_classwork_watch(%s, true, 0, null)', :wc_id), 'invalid_request');
+select set_classwork_watch(:wc_id, true, 2, 300);
+reset request.jwt.claim.sub;
+set role anon;
+select join_classwork(:'wc_code', 'Ерлан') as wtok \gset
+select pg_temp.check(classwork_attempt(:'wtok')->'brief' = 'null'::jsonb, 'до старта описания не видно');
+select pg_temp.check(not classwork_event(:'wtok', 'leave'), 'до старта уходы не считаются');
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select hackathon_control(:wc_id, 'start');
+reset request.jwt.claim.sub;
+set role anon;
+select classwork_attempt(:'wtok') as wa \gset
+select pg_temp.check(:'wa'::jsonb->>'brief' = 'Сделайте консольный магазин' and (:'wa'::jsonb->>'watch')::boolean and :'wa'::jsonb->>'maxLeaves' = '2', 'ученик видит описание и правила');
+select pg_temp.check(not classwork_event(:'wtok', 'leave', '{"reason":"hidden"}'), 'первый уход — без блокировки');
+select pg_temp.check(not classwork_event(:'wtok', 'leave'), 'повторный уход без возврата не считается');
+select classwork_event(:'wtok', 'return', '{"awayMs":5000}');
+select classwork_event(:'wtok', 'paste', '{"length":900,"blocked":true,"hash":true,"text":"## AI code"}');
+select pg_temp.check(classwork_event(:'wtok', 'leave'), 'второй уход — блокировка');
+select pg_temp.check((classwork_attempt(:'wtok')->>'locked')::boolean, 'ученик заблокирован');
+select pg_temp.expect_error(format('select classwork_save(%L, %s, %L)', :'wtok', :wt, 'x'), 'attempt_locked');
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select classwork_progress(:wc_id)->'students'->0 as wst \gset
+select pg_temp.check((:'wst'::jsonb->>'locked')::boolean and :'wst'::jsonb->>'leaves' = '2' and :'wst'::jsonb->>'pastesHash' = '1', 'учитель видит блокировку, уходы и вставку с ##');
+select pg_temp.check(jsonb_array_length(classwork_student_events((:'wst'::jsonb->>'id')::bigint)) = 5, 'пять событий');
+select classwork_unlock_student((:'wst'::jsonb->>'id')::bigint);
+reset request.jwt.claim.sub;
+set role anon;
+select classwork_save(:'wtok', :wt, 'print(1)');
+select pg_temp.check(not classwork_event(:'wtok', 'leave'), 'после разблокировки уходы считаются заново');
+set role authenticated;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select pg_temp.expect_error(format('select classwork_unlock_student(%s)', (:'wst'::jsonb->>'id')::bigint), 'not_found');
+reset role;
+reset request.jwt.claim.sub;

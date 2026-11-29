@@ -888,7 +888,7 @@ select save_classwork(:gj_id, 'Game Jam', '10А', '[
 select (:'gsaved'::jsonb->'tasks'->0->>'id')::bigint as g1, (:'gsaved'::jsonb->'tasks'->1->>'id')::bigint as g2,
        (:'gsaved'::jsonb->'tasks'->2->>'id')::bigint as g3 \gset
 select pg_temp.check(:'gsaved'::jsonb->'tasks'->0->>'kind' = 'game' and :'gsaved'::jsonb->'tasks'->0->>'lang' = 'python'
-  and jsonb_array_length(:'gsaved'::jsonb->'tasks'->0->'tests') = 0, 'игра: всегда Python, без тестов');
+  and jsonb_array_length(:'gsaved'::jsonb->'tasks'->0->'tests') = 1, 'игра: всегда Python, тесты сохраняются');
 select pg_temp.check(:'gsaved'::jsonb->'tasks'->0->'game'->'require' = '["classes","poly"]'::jsonb, 'игра: только известные проверки');
 select pg_temp.check(:'gsaved'::jsonb->'tasks'->1->>'kind' = 'code', 'по умолчанию задача с тестами');
 select pg_temp.expect_error(format($$ select save_classwork(%s, 'G', null, '[{"title":"X","kind":"quiz"}]') $$, :gj_id), 'invalid_tasks');
@@ -898,7 +898,7 @@ set role anon;
 select join_classwork(:'gj_code', 'Арман') as gt1 \gset
 select join_classwork(:'gj_code', 'Дана') as gt2 \gset
 select pg_temp.check(classwork_attempt(:'gt1')->'tasks'->0->'game'->'require' ? 'poly', 'ученик видит требования');
-select pg_temp.expect_error(format('select classwork_check(%L, %s, %L, %L)', :'gt1', :g1, 'x', '[]'), 'invalid_task_kind');
+select pg_temp.expect_error(format('select classwork_check(%L, %s, %L, %L)', :'gt1', :g3, 'x', '[]'), 'invalid_task_kind');
 select pg_temp.expect_error(format('select classwork_game_publish(%L, %s, %L, %L)', :'gt1', :g2, 'x', '[]'), 'invalid_task_kind');
 select pg_temp.expect_error(format('select classwork_game_publish(%L, %s, %L, %L)', :'gt1', :g1, ' ', '[]'), 'game_empty');
 select classwork_save(:'gt1', :g1, 'class A: pass');
@@ -937,7 +937,7 @@ select create_classwork('Хакатон', '11А', 'hackathon') as hk \gset
 select (:'hk'::jsonb->>'id')::bigint as hk_id, :'hk'::jsonb->>'code' as hk_code \gset
 select pg_temp.check(:'hk'::jsonb->>'mode' = 'hackathon' and :'hk'::jsonb->>'durationMin' = '90', 'хакатон на 90 минут');
 select pg_temp.expect_error(format($$ select hackathon_control(%s, 'start') $$, :hk_id), 'no_tasks');
-select pg_temp.expect_error(format($$ select save_classwork(%s, 'Хакатон', null, '[{"title":"Игра","kind":"game"}]') $$, :hk_id), 'hackathon_code_only');
+select pg_temp.expect_error(format($$ select save_classwork(%s, 'Хакатон', null, '[{"title":"Игра","kind":"game"}]') $$, :hk_id), 'task_needs_tests');
 select pg_temp.expect_error(format($$ select save_classwork(%s, 'Хакатон', null, '[{"title":"A","lang":"python","points":0,"tests":[{"input":"1","output":"1"}]}]') $$, :hk_id), 'invalid_task_points');
 select save_classwork(:hk_id, 'Хакатон', '11А', '[
   {"title":"A","lang":"python","starter":"print(42)","points":100,
@@ -1050,3 +1050,33 @@ set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
 select pg_temp.expect_error(format('select classwork_unlock_student(%s)', (:'wst'::jsonb->>'id')::bigint), 'not_found');
 reset role;
 reset request.jwt.claim.sub;
+
+-- ---------- хакатон-проект: игра с тестами ----------
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select create_classwork('Dungeon', null, 'hackathon') as gp \gset
+select (:'gp'::jsonb->>'id')::bigint as gp_id, :'gp'::jsonb->>'code' as gp_code \gset
+select save_classwork(:gp_id, 'Dungeon', null, '[{"title":"L1","kind":"game","points":100,"starter":"x","tests":[{"code":"print(1)","output":"1"},{"code":"print(2)","output":"2"}]}]') as gps \gset
+select (:'gps'::jsonb->'tasks'->0->>'id')::bigint as gp_t \gset
+select pg_temp.check(:'gps'::jsonb->'tasks'->0->>'kind' = 'game' and :'gps'::jsonb->'tasks'->0->>'starter' is null
+  and :'gps'::jsonb->'tasks'->0->'tests'->0->>'code' = 'print(1)', 'игра в хакатоне: без заготовки, с кодом проверки');
+select hackathon_control(:gp_id, 'start');
+reset request.jwt.claim.sub;
+set role anon;
+select join_classwork(:'gp_code', 'Мадина') as gpt \gset
+select classwork_check(:'gpt', :gp_t, 'class Hero: pass', '[{"output":"1"},{"output":"x"}]') as gpc \gset
+select pg_temp.check(:'gpc'::jsonb->>'score' = '50', 'игра: 1 из 2 тестов — 50 баллов');
+select pg_temp.check(hackathon_board(:'gpt')->0->>'score' = '50', 'игра в таблице лидеров');
+reset role;
+set role anon;
+select classwork_save(:'gpt', :gp_t, E'LEVEL = """\n####\n#..#\n####\n"""');
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select pg_temp.check(not (classwork_progress(:gp_id)->'students'->0->>'hashInCode')::boolean, 'ряды карты из #### — не комментарий ##');
+reset role;
+set role anon;
+select classwork_save(:'gpt', :gp_t, E'x = 1\n## AI says\n');
+set role authenticated;
+select pg_temp.check((classwork_progress(:gp_id)->'students'->0->>'hashInCode')::boolean, 'комментарий ## в коде виден учителю');
+reset request.jwt.claim.sub;
+reset role;

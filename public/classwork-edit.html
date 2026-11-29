@@ -7,8 +7,8 @@
   <link rel="stylesheet" href="style.css">
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script>
   <script src="config.js"></script><script src="i18n.js"></script><script src="app.js"></script>
-  <script src="teacher-common.js"></script><script src="code-runner.js"></script><script src="game-runtime.js"></script>
-  <script src="oop-tasks.js"></script>
+  <script src="teacher-common.js"></script><script src="code-runner.js"></script><script src="game-sprites.js"></script><script src="game-runtime.js"></script>
+  <script src="oop-tasks.js"></script><script src="hackathon-projects.js"></script>
 </head>
 <body>
   <main class="wrap">
@@ -86,6 +86,7 @@
       <div class="row" style="margin-bottom:16px">
         <button type="button" class="secondary" id="add-task" data-i18n="cw_add_task"></button>
         <button type="button" class="secondary" id="add-oop" data-i18n="oop_add" data-i18n-title="oop_add_hint"></button>
+        <button type="button" class="secondary" id="add-dungeon" data-i18n="hkp_add" data-i18n-title="hkp_add_hint" hidden></button>
         <button type="button" class="secondary" id="add-game" data-i18n="gm_add" data-i18n-title="gm_add_hint"></button>
         <button type="button" class="secondary" id="add-jam" data-i18n="gm_add_jam" data-i18n-title="gm_add_jam_hint"></button>
         <button type="button" class="secondary" id="import" data-i18n="cw_import"></button>
@@ -173,6 +174,7 @@
       document.getElementById('toggle').hidden = hack;
       document.getElementById('add-game').hidden = hack;
       document.getElementById('add-jam').hidden = hack;
+      document.getElementById('add-dungeon').hidden = !hack;
       if (hack) { st.className = 'badge hk-kind'; st.textContent = '🏁 ' + t('hk_mode_hackathon'); }
       showHackPanel();
       showWatch();
@@ -307,16 +309,18 @@
     }
 
     function renderTask(task, i) {
-      if (task.kind === 'game') return renderGameTask(task, i);
+      if (task.kind === 'game' && !hack) return renderGameTask(task, i);
+      const isGame = task.kind === 'game'; // хакатон: игра проверяется скрытыми тестами, как код
+      if (isGame) task.lang = 'python';
       const input = (attrs, key, onInput) => {
         const node = el(attrs.tag || 'input', { ...attrs, tag: null });
         node.value = task[key] || '';
         node.addEventListener('input', () => { task[key] = node.value; markDirty(); if (onInput) onInput(); });
         return node;
       };
-      const heading = el('b', {}, `${i + 1}. ${task.title || t('cw_task_untitled')}`);
-      const title = input({ type: 'text', maxlength: 200 }, 'title', () => { heading.textContent = `${i + 1}. ${task.title || t('cw_task_untitled')}`; });
-      const text = input({ tag: 'textarea', rows: 4, maxlength: 20000, placeholder: t('cw_task_text_placeholder') }, 'text');
+      const heading = el('b', {}, `${i + 1}. ${task.title || t('cw_task_untitled')} `, isGame ? el('span', { class: 'badge gm-kind' }, t('gm_kind')) : null);
+      const title = input({ type: 'text', maxlength: 200 }, 'title', () => { heading.firstChild.textContent = `${i + 1}. ${task.title || t('cw_task_untitled')} `; });
+      const text = input({ tag: 'textarea', rows: isGame ? 10 : 4, maxlength: 20000, placeholder: t('cw_task_text_placeholder') }, 'text');
       const lang = el('select', { style: 'width:auto;margin:0' }, CodeRunner.LANGS.map((l) => el('option', { value: l }, CodeRunner.langName(l))));
       lang.value = task.lang || 'python';
       lang.addEventListener('change', () => {
@@ -360,7 +364,8 @@
         if (!task.tests.length) task.tests.push({ input: '', output: '', visible: true });
         fill.disabled = true;
         try {
-          const res = await CodeRunner.runTests(task.lang, task.reference, task.tests, (k) => setMsg('muted', t(k)));
+          const res = isGame ? await GameKit.runTests(task.reference, task.tests, (k) => setMsg('muted', t(k)))
+            : await CodeRunner.runTests(task.lang, task.reference, task.tests, (k) => setMsg('muted', t(k)));
           if (res.compileError) { setMsg('error', t('code_compile_error') + ': ' + res.compileError.slice(0, 500)); return; }
           const bad = [];
           res.results.forEach((r, k) => {
@@ -376,15 +381,22 @@
       points.value = task.points ?? 100;
       points.addEventListener('input', () => { task.points = points.value === '' ? 100 : Math.round(Number(points.value)); markDirty(); });
 
+      let pv = null;
+      if (isGame) {
+        pv = previews.get(task);
+        if (!pv) { pv = GameKit.stage({ getCode: () => task.reference || '' }); previews.set(task, pv); }
+      }
       return el('div', { class: 'card' },
         taskTools(heading, i),
+        isGame ? el('p', { class: 'muted small', style: 'margin:4px 0 0' }, t('hkp_game_hint')) : null,
         el('label', {}, t('cw_task_title')), title,
         el('label', {}, t(hack ? 'hk_task_text' : 'cw_task_text')), text,
         el('div', { class: 'row', style: 'margin-top:12px' },
-          el('label', { class: 'row', style: 'margin:0' }, t('code_lang'), lang),
+          isGame ? null : el('label', { class: 'row', style: 'margin:0' }, t('code_lang'), lang),
           hack ? el('label', { class: 'row', style: 'margin:0' }, t('hk_points'), points) : null),
         hack ? null : el('label', {}, t('code_starter')), hack ? null : starter,
         el('label', {}, t('cw_reference')), ref,
+        isGame ? el('details', { style: 'margin-top:8px' }, el('summary', {}, t('hkp_preview')), el('div', { class: 'gm-preview' }, pv.node)) : null,
         el('label', { style: 'margin-top:16px' }, el('b', {}, t('code_tests'))),
         el('p', { class: 'muted', style: 'margin:0' }, t(hack ? 'hk_tests_hint' : 'cw_tests_hint')),
         ...tests,
@@ -467,6 +479,14 @@
     document.getElementById('add-oop').addEventListener('click', () => {
       dropUntouched();
       addTasks(OOP_TASKS.map((x) => ({ ...x, tests: x.tests.map((tc) => ({ ...tc })) })));
+    });
+    // Готовый проект хакатона: одна тема, 4 уровня от лёгкого к сложному, только ООП + интерфейс игры.
+    document.getElementById('add-dungeon').addEventListener('click', () => {
+      const pr = HACKATHON_PROJECTS.dungeon;
+      dropUntouched();
+      const brief = document.getElementById('brief');
+      if (!brief.value.trim()) brief.value = pr.brief;
+      addTasks(pr.tasks.map((x) => ({ ...x, game: { ...x.game }, tests: x.tests.map((tc) => ({ ...tc })) })));
     });
     document.getElementById('add-game').addEventListener('click', () => { dropUntouched(); addTasks([newGameTask()]); });
     document.getElementById('add-jam').addEventListener('click', () => { dropUntouched(); addTasks(GameKit.jamLesson()); });
@@ -575,7 +595,7 @@
       dlg.showModal();
       try {
         const s = await rpc('classwork_solution', { p_student_id: student.id, p_task_id: task.id });
-        if (task.kind === 'game') { showGame(student, task, s); return; }
+        if (task.kind === 'game' && !hack) { showGame(student, task, s); return; }
         const parts = [CodeRunner.langName(task.lang)];
         if (s.solvedAt) parts.push(t('cw_solved_at').replace('{time}', fmtTime(s.solvedAt)));
         if (s.total) parts.push(t('code_tests_summary').replace('{p}', s.passed).replace('{n}', s.total));
@@ -583,6 +603,11 @@
         if (s.updatedAt) parts.push(t('cw_updated_at').replace('{time}', fmtTime(s.updatedAt)));
         document.getElementById('cd-info').textContent = parts.join(' · ');
         document.getElementById('cd-code').textContent = s.code || t('cw_no_code');
+        if (task.kind === 'game' && s.code) {
+          if (dialogStage) dialogStage.stop();
+          dialogStage = GameKit.stage({ getCode: () => s.code || '' });
+          document.getElementById('cd-game').replaceChildren(el('div', { class: 'gm-preview' }, dialogStage.node));
+        }
       } catch (err) { document.getElementById('cd-info').textContent = err.message; }
     }
     let dialogStage = null;
@@ -700,7 +725,7 @@
         if (board) p.students.sort((a, b) => (board.get(a.id)?.rank ?? 1e9) - (board.get(b.id)?.rank ?? 1e9));
         // Колонка «Контроль» — когда контроль включён или по ученикам уже есть события.
         const watched = cw.watch || p.students.some((st) => st.leaves || st.pastesBlocked || st.pastesHash || st.locked || st.hashInCode);
-        const maxScore = p.tasks.reduce((sum, task) => sum + (task.kind === 'code' ? task.points || 0 : 0), 0);
+        const maxScore = p.tasks.reduce((sum, task) => sum + (task.kind === 'code' || board ? task.points || 0 : 0), 0);
         const solvedBy = p.tasks.map((task) => p.students.filter((s) => s.solutions[task.id] && s.solutions[task.id].solvedAt).length);
         const head = el('tr', {}, board ? el('th', { class: 'center' }, t('hk_place')) : null, el('th', {}, t('cw_student')),
           ...p.tasks.map((task, k) => el('th', { class: 'center', title: task.title }, `${k + 1}${task.kind === 'game' ? ' 🎮' : ''}`, el('br'),

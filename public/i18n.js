@@ -3859,6 +3859,68 @@ Object.assign(I18N.tr, {
   "hk_brief_title": "Görev: ne yapmalısınız"
 });
 
+// Готовый проект хакатона (одна тема, уровни) и панель спрайтов
+Object.assign(I18N.ru, {
+  gm_sprites: 'Спрайты',
+  gm_sprites_hint: 'Все готовые картинки. Нажмите, чтобы вставить имя в код там, где курсор: Entity(x, y, image="slime"), screen.image("heart", x, y).',
+  gm_sprite_insert: 'Вставить имя в код',
+  gm_sprite_frames: '{n} кадра',
+  hkp_add: '🏰 Проект «Dungeon Hero» (4 уровня)',
+  hkp_add_hint: 'Одна тема — игра «Dungeon Hero»: 4 уровня от лёгкого к сложному, решаются только через ООП, ученик сам делает интерфейс игры. Скрытые тесты, баллы 100/150/200/250. Описание продукта вставится, если оно пустое.',
+  hkp_game_hint: 'Игра в хакатоне: ученик пишет игру сам (без заготовки). Скрытые тесты создают его объекты и вызывают методы; Game.run() в тестах не запускается. Эталон — ваша полная игра.',
+  hkp_preview: 'Запустить эталон',
+  hkp_student_hint: 'Пишите всю игру сами: from engine import * и ваши классы, в конце DungeonGame().run(). Справа — ваша игра и все спрайты. «Проверить» запускает скрытые тесты: они создают ваши объекты и вызывают методы.',
+  hkp_continue: '⤵ Продолжить с кода уровня {n}',
+  hkp_continue_hint: 'Взять свой код из предыдущего уровня и дописать его',
+  hkp_continue_q: 'Заменить код в этом уровне вашим кодом из предыдущего?',
+  hkp_continue_empty: 'В предыдущем уровне пока нет кода.',
+});
+Object.assign(I18N.kk, {
+  gm_sprites: 'Спрайттар',
+  gm_sprites_hint: 'Барлық дайын суреттер. Атауын кодқа курсор тұрған жерге қою үшін басыңыз: Entity(x, y, image="slime"), screen.image("heart", x, y).',
+  gm_sprite_insert: 'Атауын кодқа қою',
+  gm_sprite_frames: '{n} кадр',
+  hkp_add: '🏰 «Dungeon Hero» жобасы (4 деңгей)',
+  hkp_add_hint: 'Бір тақырып — «Dungeon Hero» ойыны: жеңілден қиынға қарай 4 деңгей, тек ООП арқылы шешіледі, оқушы ойын интерфейсін өзі жасайды. Жасырын тесттер, ұпай 100/150/200/250. Өнім сипаттамасы бос болса, қойылады.',
+  hkp_game_hint: 'Хакатондағы ойын: оқушы ойынды өзі жазады (дайындамасыз). Жасырын тесттер оның объектілерін жасап, әдістерін шақырады; тесттерде Game.run() іске қосылмайды. Эталон — сіздің толық ойыныңыз.',
+  hkp_preview: 'Эталонды іске қосу',
+  hkp_student_hint: 'Бүкіл ойынды өзіңіз жазыңыз: from engine import * және өз класстарыңыз, соңында DungeonGame().run(). Оң жақта — ойыныңыз және барлық спрайттар. «Тексеру» жасырын тесттерді іске қосады: олар объектілеріңізді жасап, әдістерді шақырады.',
+  hkp_continue: '⤵ {n}-деңгей кодынан жалғастыру',
+  hkp_continue_hint: 'Алдыңғы деңгейдегі өз кодыңызды алып, жалғастыру',
+  hkp_continue_q: 'Осы деңгейдегі кодты алдыңғы деңгейдегі кодыңызбен ауыстыру керек пе?',
+  hkp_continue_empty: 'Алдыңғы деңгейде әзірге код жоқ.',
+});
+Object.assign(I18N.en, {
+  gm_sprites: 'Sprites',
+  gm_sprites_hint: 'All ready images. Click one to insert its name into the code at the cursor: Entity(x, y, image="slime"), screen.image("heart", x, y).',
+  gm_sprite_insert: 'Insert the name into the code',
+  gm_sprite_frames: '{n} frames',
+  hkp_add: '🏰 Project “Dungeon Hero” (4 levels)',
+  hkp_add_hint: 'One topic — the game “Dungeon Hero”: 4 levels from easy to hard, solvable only with OOP, students build the game interface themselves. Hidden tests, points 100/150/200/250. The product description is filled in if it is empty.',
+  hkp_game_hint: 'A game in a hackathon: students write the game themselves (no starter). Hidden tests create their objects and call the methods; Game.run() does not start in tests. The reference is your full game.',
+  hkp_preview: 'Run the reference',
+  hkp_student_hint: 'Write the whole game yourself: from engine import * and your classes, ending with DungeonGame().run(). On the right are your game and all sprites. “Check” runs hidden tests: they create your objects and call the methods.',
+  hkp_continue: '⤵ Continue from level {n} code',
+  hkp_continue_hint: 'Take your own code from the previous level and keep building',
+  hkp_continue_q: 'Replace the code of this level with your code from the previous level?',
+  hkp_continue_empty: 'The previous level has no code yet.',
+});
+Object.assign(I18N.tr, {
+  gm_sprites: 'Sprite’lar',
+  gm_sprites_hint: 'Tüm hazır resimler. Adını koda imlecin olduğu yere eklemek için tıklayın: Entity(x, y, image="slime"), screen.image("heart", x, y).',
+  gm_sprite_insert: 'Adı koda ekle',
+  gm_sprite_frames: '{n} kare',
+  hkp_add: '🏰 “Dungeon Hero” projesi (4 seviye)',
+  hkp_add_hint: 'Tek konu — “Dungeon Hero” oyunu: kolaydan zora 4 seviye, yalnızca OOP ile çözülür, öğrenci oyun arayüzünü kendisi yapar. Gizli testler, puanlar 100/150/200/250. Ürün açıklaması boşsa doldurulur.',
+  hkp_game_hint: 'Hackathon’da oyun: öğrenci oyunu kendisi yazar (hazır kod yok). Gizli testler nesnelerini oluşturur ve metotları çağırır; testlerde Game.run() başlamaz. Referans, sizin tam oyununuzdur.',
+  hkp_preview: 'Referansı çalıştır',
+  hkp_student_hint: 'Tüm oyunu kendiniz yazın: from engine import * ve sınıflarınız, sonunda DungeonGame().run(). Sağda oyununuz ve tüm sprite’lar var. “Kontrol et” gizli testleri çalıştırır: nesnelerinizi oluşturup metotları çağırırlar.',
+  hkp_continue: '⤵ {n}. seviye kodundan devam et',
+  hkp_continue_hint: 'Önceki seviyedeki kendi kodunuzu alıp devam edin',
+  hkp_continue_q: 'Bu seviyedeki kod, önceki seviyedeki kodunuzla değiştirilsin mi?',
+  hkp_continue_empty: 'Önceki seviyede henüz kod yok.',
+});
+
 let LANG = 'ru';
 try { LANG = localStorage.getItem('lang') || 'ru'; } catch {}
 if (!I18N[LANG]) LANG = 'ru';

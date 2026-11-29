@@ -155,6 +155,26 @@ const CodeRunner = (() => {
     });
   }
 
+  // Запуск на тестах. У теста может быть «код проверки» (code) — только Python, для задач ООП:
+  // он дописывается после кода ученика и вызывает его классы. Код ученика выполняется с
+  // __name__ = 'solution', поэтому свои проверки ученик может держать под if __name__ == "__main__":
+  // — в тестах они не запускаются.
+  async function runTests(lang, code, tests, onStatus = () => {}) {
+    if (lang !== 'python' || !tests.some((x) => (x.code || '').trim())) {
+      return run(lang, code, tests.map((x) => x.input || ''), onStatus);
+    }
+    const results = [];
+    for (const x of tests) {
+      const src = (x.code || '').trim() ? withDriver(code, x.code) : code;
+      const res = await run(lang, src, [x.input || ''], onStatus);
+      results.push(res.results[0]);
+    }
+    return { compileError: '', results };
+  }
+  function withDriver(code, driver) {
+    return "__name__ = 'solution'\n" + code + "\n\n__name__ = '__main__'\n" + driver;
+  }
+
   // Вывод совпадает с ожидаемым, если отличаются только пробелы в конце строк и пустые строки в конце.
   function normalize(s) {
     return String(s || '').replace(/\r\n?/g, '\n').split('\n').map((l) => l.replace(/\s+$/, '')).join('\n').replace(/\n+$/, '');
@@ -165,7 +185,7 @@ const CodeRunner = (() => {
 
   // Проверка тестами учителя: сколько тестов пройдено и описание первой ошибки.
   async function check(lang, code, tests, onStatus) {
-    const res = await run(lang, code, tests.map((x) => x.input || ''), onStatus);
+    const res = await runTests(lang, code, tests, onStatus);
     if (res.compileError) return { passed: 0, total: tests.length, compileError: res.compileError, details: [] };
     const details = res.results.map((r, i) => ({ ...r, ok: !r.timeout && !r.error && matches(r.output, tests[i].output) }));
     return { passed: details.filter((d) => d.ok).length, total: tests.length, compileError: '', details };
@@ -219,5 +239,5 @@ const CodeRunner = (() => {
 
   const langName = (lang) => (lang === 'java' ? 'Java' : 'Python');
 
-  return { langName, run, check, matches, editor, preload, resultView, starter: (lang) => (lang === 'java' ? JAVA_STARTER : PYTHON_STARTER), LANGS: ['python', 'java'] };
+  return { langName, run, runTests, check, matches, editor, preload, resultView, starter: (lang) => (lang === 'java' ? JAVA_STARTER : PYTHON_STARTER), LANGS: ['python', 'java'] };
 })();

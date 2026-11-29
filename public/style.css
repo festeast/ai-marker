@@ -371,3 +371,6 @@ main.wrap.gm-wide { max-width: 1440px; }
 .hk-rank { font-size: 18px; white-space: nowrap; }
 table.hk-table th, table.hk-table td { padding: 6px 8px; }
 table.hk-table tr.mine td { background: #eef3ff; font-weight: 600; }
+.cw-driver { grid-column: 2 / -1; }
+.cw-driver textarea { min-height: 60px; }
+.cw-driver + div { grid-column-start: 2; }

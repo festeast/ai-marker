@@ -947,6 +947,11 @@ select (:'hs'::jsonb->'tasks'->0->>'id')::bigint as h1, (:'hs'::jsonb->'tasks'->
 select pg_temp.check(:'hs'::jsonb->'tasks'->0->>'starter' is null, 'в хакатоне нет заготовки кода');
 select pg_temp.check(not (:'hs'::jsonb->'tasks'->0->'tests'->0->>'visible')::boolean, 'в хакатоне нет примеров');
 select pg_temp.check(:'hs'::jsonb->'tasks'->1->>'points' = '50', 'баллы задачи');
+select save_classwork(:hk_id, 'Хакатон', '11А', (:'hs'::jsonb->'tasks') || '[{"title":"ООП","lang":"python","tests":[{"code":"print(1)","output":"1"}]},
+  {"title":"Java","lang":"java","tests":[{"code":"x","output":"1"}]}]'::jsonb) as hs2 \gset
+select pg_temp.check(:'hs2'::jsonb->'tasks'->2->'tests'->0->>'code' = 'print(1)', 'код проверки сохранён');
+select pg_temp.check(not (:'hs2'::jsonb->'tasks'->3->'tests'->0 ? 'code'), 'у Java кода проверки нет');
+select save_classwork(:hk_id, 'Хакатон', '11А', :'hs'::jsonb->'tasks');
 reset request.jwt.claim.sub;
 set role anon;
 select pg_temp.check(classwork_by_code(:'hk_code')->>'mode' = 'hackathon', 'ученик видит, что это хакатон');

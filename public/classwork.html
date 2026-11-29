@@ -200,7 +200,7 @@
         busy(true); status.className = 'muted'; out.replaceChildren();
         const src = area.value;
         try {
-          const res = await CodeRunner.run(tk.lang, src, tk.tests.map((x) => x.input || ''), (k) => { status.textContent = t(k); });
+          const res = await CodeRunner.runTests(tk.lang, src, tk.tests, (k) => { status.textContent = t(k); });
           status.textContent = t('cw_checking');
           const chk = await rpc('classwork_check', {
             p_token: token, p_task_id: tk.id, p_code: src,
@@ -239,6 +239,7 @@
           el('div', {}, el('span', { class: 'muted small' }, t('cw_example').replace('{i}', x.n) + ' · ' + t('code_test_input')), el('pre', { class: 'code-view' }, x.input || ' ')),
           el('div', {}, el('span', { class: 'muted small' }, t('code_test_output')), el('pre', { class: 'code-view' }, x.output || ' '))))) : null,
         el('p', { class: 'muted small' }, hack ? t('hk_tests_info').replace('{n}', tk.tests.length) : t('cw_tests_info').replace('{n}', tk.tests.length).replace('{h}', hidden)),
+        tk.lang === 'python' && tk.tests.some((x) => x.code) ? el('p', { class: 'notice small' }, t('oop_student_hint')) : null,
         area,
         el('div', { class: 'row spread', style: 'margin-top:8px' },
           el('span', { class: 'row' }, checkBtn, runBtn, status),

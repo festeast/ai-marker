@@ -3671,6 +3671,40 @@ Object.assign(I18N.tr, {
   err_no_tasks: 'Önce görevleri ekleyip kaydedin',
 });
 
+// Задачи ООП: код проверки в тестах и готовый набор (oop-tasks.js).
+Object.assign(I18N.ru, {
+  oop_add: '🧩 Задачи ООП (B3.1)',
+  oop_add_hint: 'Добавить 6 готовых задач по ООП: классы, инкапсуляция, static, UML, задача в стиле Paper 2. Только условия, тесты скрытые.',
+  oop_driver: 'Код проверки (необязательно, для задач ООП)',
+  oop_driver_hint: 'Выполняется после кода ученика: создаёт его объекты и вызывает методы. Ожидаемый вывод — то, что этот код напечатает.',
+  oop_driver_placeholder: 's = Student("Aruzhan", 85)\nprint(s.getScore())',
+  oop_student_hint: 'Напишите только класс. Скрытые тесты сами создают объекты и вызывают методы. Свои проверки пишите под if __name__ == "__main__": — в тестах они не запускаются.',
+});
+Object.assign(I18N.kk, {
+  oop_add: '🧩 ОБП есептері (B3.1)',
+  oop_add_hint: 'ОБП бойынша 6 дайын есеп қосу: кластар, инкапсуляция, static, UML, Paper 2 үлгісіндегі есеп. Тек шарттар, тесттер жасырын.',
+  oop_driver: 'Тексеру коды (міндетті емес, ОБП есептері үшін)',
+  oop_driver_hint: 'Оқушы кодынан кейін орындалады: оның объектілерін жасап, әдістерін шақырады. Күтілетін шығыс — осы код басып шығаратын мәтін.',
+  oop_driver_placeholder: 's = Student("Aruzhan", 85)\nprint(s.getScore())',
+  oop_student_hint: 'Тек класты жазыңыз. Жасырын тесттер объектілерді өздері жасап, әдістерді шақырады. Өз тексерістеріңізді if __name__ == "__main__": астына жазыңыз — тесттерде олар іске қосылмайды.',
+});
+Object.assign(I18N.en, {
+  oop_add: '🧩 OOP tasks (B3.1)',
+  oop_add_hint: 'Add 6 ready OOP tasks: classes, encapsulation, static, UML, a Paper 2 style task. Statements only, hidden tests.',
+  oop_driver: 'Test code (optional, for OOP tasks)',
+  oop_driver_hint: 'Runs after the student’s code: creates their objects and calls methods. The expected output is what this code prints.',
+  oop_driver_placeholder: 's = Student("Aruzhan", 85)\nprint(s.getScore())',
+  oop_student_hint: 'Write only the class. Hidden tests create the objects and call the methods themselves. Put your own checks under if __name__ == "__main__": — tests do not run them.',
+});
+Object.assign(I18N.tr, {
+  oop_add: '🧩 NYP görevleri (B3.1)',
+  oop_add_hint: '6 hazır NYP görevi ekle: sınıflar, kapsülleme, static, UML, Paper 2 tarzı görev. Yalnızca metinler, gizli testler.',
+  oop_driver: 'Kontrol kodu (isteğe bağlı, NYP görevleri için)',
+  oop_driver_hint: 'Öğrencinin kodundan sonra çalışır: nesnelerini oluşturur ve metotlarını çağırır. Beklenen çıktı, bu kodun yazdırdığıdır.',
+  oop_driver_placeholder: 's = Student("Aruzhan", 85)\nprint(s.getScore())',
+  oop_student_hint: 'Yalnızca sınıfı yazın. Gizli testler nesneleri kendileri oluşturur ve metotları çağırır. Kendi denemelerinizi if __name__ == "__main__": altına yazın — testler onları çalıştırmaz.',
+});
+
 let LANG = 'ru';
 try { LANG = localStorage.getItem('lang') || 'ru'; } catch {}
 if (!I18N[LANG]) LANG = 'ru';

@@ -2139,11 +2139,14 @@ begin
         'gallery', coalesce((q->'game'->>'gallery')::boolean, true));
     end if;
     if coalesce(q->>'lang', '') not in ('python', 'java') then raise exception 'invalid_code_lang'; end if;
-    select coalesce(jsonb_agg(jsonb_build_object('input', left(coalesce(x->>'input', ''), 20000),
-             'output', left(coalesce(x->>'output', ''), 20000), 'visible', not hack and coalesce((x->>'visible')::boolean, false))), '[]'::jsonb)
+    -- code — «код проверки» (Python): дописывается после кода ученика и вызывает его классы (задачи ООП).
+    select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('input', left(coalesce(x->>'input', ''), 20000),
+             'output', left(coalesce(x->>'output', ''), 20000), 'visible', not hack and coalesce((x->>'visible')::boolean, false),
+             'code', case when q->>'lang' = 'python' then nullif(left(coalesce(x->>'code', ''), 20000), '') end))), '[]'::jsonb)
       into v_tests
       from jsonb_array_elements(case when jsonb_typeof(q->'tests') = 'array' then q->'tests' else '[]'::jsonb end) x
-      where jsonb_typeof(x) = 'object' and (trim(coalesce(x->>'input', '')) <> '' or trim(coalesce(x->>'output', '')) <> '');
+      where jsonb_typeof(x) = 'object' and (trim(coalesce(x->>'input', '')) <> '' or trim(coalesce(x->>'output', '')) <> ''
+        or trim(coalesce(x->>'code', '')) <> '');
     if jsonb_array_length(v_tests) = 0 and v_kind = 'code' then raise exception 'task_needs_tests'; end if;
     if jsonb_array_length(v_tests) > 50 then raise exception 'too_many_tests'; end if;
     i := i + 1;
@@ -2311,8 +2314,8 @@ begin
       coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'text', t.text, 'lang', t.lang,
         'kind', t.kind, 'game', t.game, 'starter', case when hack then null else t.starter end, 'points', t.points,
         'tests', coalesce((select jsonb_agg(case when (x->>'visible')::boolean and not hack
-                    then jsonb_build_object('input', x->'input', 'output', x->'output', 'visible', true)
-                    else jsonb_build_object('input', x->'input', 'visible', false) end order by n)
+                    then jsonb_strip_nulls(jsonb_build_object('input', x->'input', 'output', x->'output', 'visible', true, 'code', x->'code'))
+                    else jsonb_strip_nulls(jsonb_build_object('input', x->'input', 'visible', false, 'code', x->'code')) end order by n)
                   from jsonb_array_elements(t.tests) with ordinality as a(x, n)), '[]'::jsonb))
         order by t.position, t.id)
       from classwork_tasks t where t.classwork_id = c.id), '[]'::jsonb) end,

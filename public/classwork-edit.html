@@ -8,6 +8,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script>
   <script src="config.js"></script><script src="i18n.js"></script><script src="app.js"></script>
   <script src="teacher-common.js"></script><script src="code-runner.js"></script><script src="game-runtime.js"></script>
+  <script src="oop-tasks.js"></script>
 </head>
 <body>
   <main class="wrap">
@@ -65,6 +66,7 @@
       <div id="tasks"></div>
       <div class="row" style="margin-bottom:16px">
         <button type="button" class="secondary" id="add-task" data-i18n="cw_add_task"></button>
+        <button type="button" class="secondary" id="add-oop" data-i18n="oop_add" data-i18n-title="oop_add_hint"></button>
         <button type="button" class="secondary" id="add-game" data-i18n="gm_add" data-i18n-title="gm_add_hint"></button>
         <button type="button" class="secondary" id="add-jam" data-i18n="gm_add_jam" data-i18n-title="gm_add_jam_hint"></button>
         <button type="button" class="secondary" id="import" data-i18n="cw_import"></button>
@@ -276,7 +278,12 @@
         const vis = el('input', { type: 'checkbox' });
         vis.checked = !!tc.visible;
         vis.addEventListener('change', () => { tc.visible = vis.checked; markDirty(); });
+        // Код проверки (Python): вызывает классы ученика — для задач ООП.
+        const drv = el('textarea', { class: 'code-small', rows: 3, spellcheck: 'false', placeholder: t('oop_driver_placeholder') });
+        drv.value = tc.code || '';
+        drv.addEventListener('input', () => { tc.code = drv.value; markDirty(); });
         return el('div', { class: 'test-row cw-test-row' }, el('span', { class: 'num' }, `${j + 1}.`),
+          task.lang === 'python' ? el('div', { class: 'cw-driver' }, el('label', { title: t('oop_driver_hint') }, t('oop_driver')), CodeRunner.editor(drv)) : null,
           el('div', {}, el('label', {}, t('code_test_input')), inp),
           el('div', {}, el('label', {}, t('code_test_output')), out),
           hack ? el('span') : el('label', { class: 'check cw-visible', title: t('cw_test_visible_hint') }, vis, el('span', {}, t('cw_test_visible'))),
@@ -293,7 +300,7 @@
         if (!task.tests.length) task.tests.push({ input: '', output: '', visible: true });
         fill.disabled = true;
         try {
-          const res = await CodeRunner.run(task.lang, task.reference, task.tests.map((x) => x.input || ''), (k) => setMsg('muted', t(k)));
+          const res = await CodeRunner.runTests(task.lang, task.reference, task.tests, (k) => setMsg('muted', t(k)));
           if (res.compileError) { setMsg('error', t('code_compile_error') + ': ' + res.compileError.slice(0, 500)); return; }
           const bad = [];
           res.results.forEach((r, k) => {
@@ -396,6 +403,11 @@
     // Пустая задача, которую учитель ещё не трогал, не нужна, если он сразу добавил игру или урок.
     const dropUntouched = () => { tasks = tasks.filter((x) => x.id || x.kind === 'game' || (x.title || '').trim() || (x.text || '').trim() || x.tests.some((tc) => tc.input || tc.output)); };
     document.getElementById('add-task').addEventListener('click', () => addTasks([newTask()]));
+    // Готовые задачи ООП (B3.1): условия и скрытые тесты с кодом проверки, без заготовок.
+    document.getElementById('add-oop').addEventListener('click', () => {
+      dropUntouched();
+      addTasks(OOP_TASKS.map((x) => ({ ...x, tests: x.tests.map((tc) => ({ ...tc })) })));
+    });
     document.getElementById('add-game').addEventListener('click', () => { dropUntouched(); addTasks([newGameTask()]); });
     document.getElementById('add-jam').addEventListener('click', () => { dropUntouched(); addTasks(GameKit.jamLesson()); });
     document.getElementById('title').addEventListener('input', markDirty);

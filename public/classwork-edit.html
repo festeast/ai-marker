@@ -25,6 +25,30 @@
       <p class="row" style="margin-top:16px"><button class="secondary" id="toggle"></button></p>
     </div>
 
+    <div class="card hk-panel" id="hk-panel" hidden>
+      <div class="row spread">
+        <h2 style="margin:0">🏁 <span data-i18n="hk_mode_hackathon"></span></h2>
+        <span class="hk-clock" id="hk-clock"></span>
+      </div>
+      <p id="hk-state"></p>
+      <p class="muted small" data-i18n="hk_teacher_hint"></p>
+      <div class="row">
+        <label class="row" style="margin:0"><span data-i18n="hk_duration"></span>
+          <input type="number" id="hk-duration" min="1" max="1440" step="1" style="width:90px;margin:0">
+          <span class="muted" data-i18n="hk_minutes"></span></label>
+        <label class="check" style="margin:0"><input type="checkbox" id="hk-board"><span data-i18n="hk_show_board"></span></label>
+        <button type="button" class="secondary small" id="hk-save" data-i18n="save"></button>
+        <span class="muted small" id="hk-msg"></span>
+      </div>
+      <p class="muted small" style="margin-top:4px" data-i18n="hk_duration_hint"></p>
+      <div class="row" style="margin-top:12px">
+        <button type="button" id="hk-start" data-i18n="hk_start"></button>
+        <button type="button" class="secondary" id="hk-extend" data-i18n="hk_extend"></button>
+        <button type="button" class="danger" id="hk-finish" data-i18n="hk_finish"></button>
+        <button type="button" class="secondary small" id="hk-restart" data-i18n="hk_restart" data-i18n-title="hk_restart_hint"></button>
+      </div>
+    </div>
+
     <div class="tabs" role="tablist">
       <button type="button" class="tab" data-tab="tasks" data-i18n="cw_tab_tasks"></button>
       <button type="button" class="tab" data-tab="progress" data-i18n="cw_tab_progress"></button>
@@ -92,6 +116,8 @@
     let cw = null;          // классная работа с задачами
     let tasks = [];         // редактируемые задачи
     let dirty = false;
+    let hack = false;       // режим «Хакатон»: только условия и скрытые тесты, баллы, таймер
+    let clockOffset = 0;    // часы сервера минус часы этого компьютера
 
     const copy = (text, btn) => navigator.clipboard.writeText(text).then(() => {
       btn.textContent = t('copied');
@@ -116,7 +142,76 @@
       const link = document.getElementById('link');
       link.textContent = link.href = classworkLink(cw.code);
       document.getElementById('toggle').textContent = t(cw.isOpen ? 'cw_close_btn' : 'cw_open_btn');
+      hack = cw.mode === 'hackathon';
+      if (cw.now) clockOffset = Date.parse(cw.now) - Date.now();
+      document.getElementById('toggle').hidden = hack;
+      document.getElementById('add-game').hidden = hack;
+      document.getElementById('add-jam').hidden = hack;
+      if (hack) { st.className = 'badge hk-kind'; st.textContent = '🏁 ' + t('hk_mode_hackathon'); }
+      showHackPanel();
     }
+
+    // ---------- хакатон: старт, таймер, завершение ----------
+    const serverNow = () => Date.now() + clockOffset;
+    function hkState() {
+      if (!cw.startedAt) return 'waiting';
+      if (cw.endsAt && Date.parse(cw.endsAt) <= serverNow()) return 'over';
+      return 'running';
+    }
+    function showHackPanel() {
+      const panel = document.getElementById('hk-panel');
+      panel.hidden = !hack;
+      if (!hack) return;
+      const dur = document.getElementById('hk-duration');
+      if (document.activeElement !== dur) dur.value = cw.durationMin ?? '';
+      document.getElementById('hk-board').checked = cw.showBoard !== false;
+      tickHack();
+    }
+    function tickHack() {
+      if (!hack) return;
+      const state = hkState();
+      const stateBox = document.getElementById('hk-state');
+      stateBox.className = state === 'running' ? 'ok' : state === 'over' ? 'muted' : 'warn';
+      stateBox.textContent = t('hk_state_' + state + '_teacher')
+        .replace('{start}', cw.startedAt ? fmtTime(cw.startedAt) : '')
+        .replace('{end}', cw.endsAt ? fmtTime(cw.endsAt) : '');
+      const clock = document.getElementById('hk-clock');
+      clock.textContent = state === 'running' && cw.endsAt ? fmtLeft(Date.parse(cw.endsAt) - serverNow())
+        : state === 'running' ? t('hk_no_limit') : '';
+      document.getElementById('hk-start').hidden = state !== 'waiting';
+      document.getElementById('hk-finish').hidden = state !== 'running';
+      document.getElementById('hk-extend').hidden = state === 'waiting' || !cw.endsAt;
+      document.getElementById('hk-restart').hidden = state === 'waiting';
+    }
+    function fmtLeft(ms) {
+      const sec = Math.max(0, Math.floor(ms / 1000));
+      const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60;
+      return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0');
+    }
+    setInterval(tickHack, 1000);
+    async function hackAction(action, minutes, question) {
+      if (question && !confirm(question)) return;
+      if (action === 'start' && dirty) await save();
+      try {
+        const res = await rpc('hackathon_control', { p_id: id, p_action: action, p_minutes: minutes ?? null });
+        Object.assign(cw, res); showHeader();
+        if (!document.getElementById('tab-progress').hidden) loadProgress();
+      } catch (err) { showPageError(err); }
+    }
+    document.getElementById('hk-start').addEventListener('click', () => hackAction('start', null, t('hk_start_q')));
+    document.getElementById('hk-finish').addEventListener('click', () => hackAction('finish', null, t('hk_finish_q')));
+    document.getElementById('hk-extend').addEventListener('click', () => hackAction('extend', 10));
+    document.getElementById('hk-restart').addEventListener('click', () => hackAction('restart', null, t('hk_restart_q')));
+    document.getElementById('hk-save').addEventListener('click', async () => {
+      const msg = document.getElementById('hk-msg');
+      const v = document.getElementById('hk-duration').value.trim();
+      try {
+        const res = await rpc('set_hackathon', { p_id: id, p_duration_min: v === '' ? null : Math.round(Number(v)),
+          p_show_board: document.getElementById('hk-board').checked });
+        Object.assign(cw, res); showHeader();
+        msg.className = 'ok small'; msg.textContent = t('saved');
+      } catch (err) { msg.className = 'error small'; msg.textContent = err.message; }
+    });
 
     // ---------- вкладки ----------
     let progressTimer = null;
@@ -134,7 +229,8 @@
     document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
 
     // ---------- задачи ----------
-    const newTask = () => ({ kind: 'code', title: '', text: '', lang: 'python', starter: '', reference: '', tests: [{ input: '', output: '', visible: true }] });
+    const newTask = () => ({ kind: 'code', title: '', text: '', lang: 'python', starter: '', reference: '', points: 100,
+      tests: [{ input: '', output: '', visible: !hack }] });
     const newGameTask = () => ({ kind: 'game', title: '', text: t('gm_default_text'), lang: 'python', starter: GameKit.STARTERS.blank,
       reference: '', tests: [], game: { require: ['classes', 'enc', 'parent', 'poly'], gallery: true } });
     const notes = new WeakMap(); // сообщение под тестами переживает перерисовку
@@ -183,7 +279,7 @@
         return el('div', { class: 'test-row cw-test-row' }, el('span', { class: 'num' }, `${j + 1}.`),
           el('div', {}, el('label', {}, t('code_test_input')), inp),
           el('div', {}, el('label', {}, t('code_test_output')), out),
-          el('label', { class: 'check cw-visible', title: t('cw_test_visible_hint') }, vis, el('span', {}, t('cw_test_visible'))),
+          hack ? el('span') : el('label', { class: 'check cw-visible', title: t('cw_test_visible_hint') }, vis, el('span', {}, t('cw_test_visible'))),
           el('button', { type: 'button', class: 'secondary small', style: 'margin-top:24px', title: t('remove'),
             onclick: () => { task.tests.splice(j, 1); markDirty(); renderTasks(); } }, '×'));
       });
@@ -209,15 +305,21 @@
         } catch (err) { setMsg('error', err.message); } finally { fill.disabled = false; }
       });
 
+      const points = el('input', { type: 'number', min: 1, max: 1000, step: 1, style: 'width:90px;margin:0' });
+      points.value = task.points ?? 100;
+      points.addEventListener('input', () => { task.points = points.value === '' ? 100 : Math.round(Number(points.value)); markDirty(); });
+
       return el('div', { class: 'card' },
         taskTools(heading, i),
         el('label', {}, t('cw_task_title')), title,
-        el('label', {}, t('cw_task_text')), text,
-        el('label', { class: 'row' }, t('code_lang'), lang),
-        el('label', {}, t('code_starter')), starter,
+        el('label', {}, t(hack ? 'hk_task_text' : 'cw_task_text')), text,
+        el('div', { class: 'row', style: 'margin-top:12px' },
+          el('label', { class: 'row', style: 'margin:0' }, t('code_lang'), lang),
+          hack ? el('label', { class: 'row', style: 'margin:0' }, t('hk_points'), points) : null),
+        hack ? null : el('label', {}, t('code_starter')), hack ? null : starter,
         el('label', {}, t('cw_reference')), ref,
         el('label', { style: 'margin-top:16px' }, el('b', {}, t('code_tests'))),
-        el('p', { class: 'muted', style: 'margin:0' }, t('cw_tests_hint')),
+        el('p', { class: 'muted', style: 'margin:0' }, t(hack ? 'hk_tests_hint' : 'cw_tests_hint')),
         ...tests,
         el('div', { class: 'row', style: 'margin-top:8px' },
           el('button', { type: 'button', class: 'secondary small', onclick: () => { task.tests.push({ input: '', output: '', visible: false }); markDirty(); renderTasks(); } }, t('code_add_test')),
@@ -309,7 +411,8 @@
           p_title: document.getElementById('title').value,
           p_class_name: document.getElementById('class').value,
           p_tasks: tasks.map((x) => ({ ...(x.id ? { id: x.id } : {}), kind: x.kind || 'code', title: x.title, text: x.text, lang: x.lang,
-            starter: x.starter, reference: x.reference, tests: x.tests, ...(x.kind === 'game' ? { game: x.game } : {}) })),
+            starter: hack ? null : x.starter, reference: x.reference, tests: x.tests, points: x.points ?? 100,
+            ...(x.kind === 'game' ? { game: x.game } : {}) })),
         });
         cw = res; tasks = res.tasks; dirty = false;
         showHeader(); renderTasks();
@@ -347,7 +450,8 @@
         tasks.push({
           kind: 'code', title: lines[0].slice(0, 80), text: x.text, lang: x.lang, starter: x.starter || CodeRunner.starter(x.lang),
           reference: x.reference || '',
-          tests: (x.tests.length ? x.tests : [{ input: '', output: '' }]).map((tc, k) => ({ input: tc.input || '', output: tc.output || '', visible: k === 0 })),
+          points: 100,
+          tests: (x.tests.length ? x.tests : [{ input: '', output: '' }]).map((tc, k) => ({ input: tc.input || '', output: tc.output || '', visible: !hack && k === 0 })),
         });
       }
       impDialog.close(); markDirty(); renderTasks();
@@ -363,6 +467,18 @@
       if (sol.points != null) content += ' ' + sol.points;
       if (sol.bestScore != null) hint += ' · ' + t('gm_best_score').replace('{n}', sol.bestScore);
       return el('td', { class: 'center' }, el('button', { type: 'button', class: cls, title: hint, onclick: () => showCode(student, task) }, content));
+    }
+
+    // Хакатон: в клетке — баллы за задачу по лучшей попытке.
+    function hackCell(sol, task, student, b) {
+      const x = b && b.tasks[task.id];
+      if (!sol) return el('td', { class: 'muted center' }, '—');
+      const full = x && x.total && x.passed >= x.total;
+      const cls = 'cw-cell ' + (full ? 'solved' : x && x.score ? 'partial' : 'writing');
+      let hint = x ? t('hk_cell_hint').replace('{p}', x.passed).replace('{n}', x.total) : '';
+      if (sol.checks) hint += ' · ' + t('cw_checks').replace('{n}', sol.checks);
+      return el('td', { class: 'center' }, el('button', { type: 'button', class: cls, title: hint, onclick: () => showCode(student, task) },
+        x && sol.checks ? String(x.score) : '✎'));
     }
 
     function cell(sol, task, student) {
@@ -459,6 +575,8 @@
     }
     document.getElementById('gd-close').addEventListener('click', () => document.getElementById('games-dialog').close());
 
+    const medal = (rank) => ({ 1: '🥇', 2: '🥈', 3: '🥉' }[rank] || String(rank));
+
     async function loadProgress() {
       try {
         const p = await rpc('classwork_progress', { p_id: id }, 20000);
@@ -466,30 +584,40 @@
         const box = document.getElementById('progress');
         if (!p.tasks.length) { box.replaceChildren(el('p', { class: 'muted' }, t('cw_no_tasks'))); return; }
         if (!p.students.length) { box.replaceChildren(el('p', { class: 'muted' }, t('cw_no_students'))); return; }
+        if (p.classwork) { Object.assign(cw, p.classwork); showHeader(); }
+        // Хакатон: ученики по местам в таблице лидеров.
+        const board = p.board ? new Map(p.board.map((b) => [b.studentId, b])) : null;
+        if (board) p.students.sort((a, b) => (board.get(a.id)?.rank ?? 1e9) - (board.get(b.id)?.rank ?? 1e9));
+        const maxScore = p.tasks.reduce((sum, task) => sum + (task.kind === 'code' ? task.points || 0 : 0), 0);
         const solvedBy = p.tasks.map((task) => p.students.filter((s) => s.solutions[task.id] && s.solutions[task.id].solvedAt).length);
-        const head = el('tr', {}, el('th', {}, t('cw_student')),
-          ...p.tasks.map((task, k) => el('th', { class: 'center', title: task.title }, `${k + 1}${task.kind === 'game' ? ' 🎮' : ''}`, el('br'), el('span', { class: 'muted small' }, task.title.slice(0, 16)))),
-          el('th', { class: 'center' }, t('cw_solved')), el('th', {}));
+        const head = el('tr', {}, board ? el('th', { class: 'center' }, t('hk_place')) : null, el('th', {}, t('cw_student')),
+          ...p.tasks.map((task, k) => el('th', { class: 'center', title: task.title }, `${k + 1}${task.kind === 'game' ? ' 🎮' : ''}`, el('br'),
+            el('span', { class: 'muted small' }, board ? t('hk_points_short').replace('{n}', task.points) : task.title.slice(0, 16)))),
+          el('th', { class: 'center' }, t('cw_solved')), board ? el('th', { class: 'center' }, t('hk_score')) : null, el('th', {}));
         const rows = p.students.map((s) => {
           const solved = p.tasks.filter((task) => s.solutions[task.id] && s.solutions[task.id].solvedAt).length;
+          const b = board && board.get(s.id);
           return el('tr', {},
+            board ? el('td', { class: 'center hk-rank' }, b ? medal(b.rank) : '') : null,
             el('td', {}, el('b', {}, s.name), ' ', el('span', { class: 'badge ' + (s.online ? 'online' : 'offline') }, t(s.online ? 'cw_online' : 'cw_offline'))),
-            ...p.tasks.map((task) => cell(s.solutions[task.id], task, s)),
+            ...p.tasks.map((task) => (board ? hackCell(s.solutions[task.id], task, s, b) : cell(s.solutions[task.id], task, s))),
             el('td', { class: 'center' }, el('b', {}, `${solved}/${p.tasks.length}`)),
+            board ? el('td', { class: 'center', title: b && b.lastAt ? t('hk_last_at').replace('{time}', fmtTime(b.lastAt)) : '' },
+              el('b', {}, `${b ? b.score : 0}`), el('span', { class: 'muted small' }, ` / ${maxScore}`)) : null,
             el('td', {}, el('button', { type: 'button', class: 'danger small', title: t('remove'), onclick: async () => {
               if (!confirm(t('cw_student_delete_q').replace('{name}', s.name))) return;
               try { await rpc('delete_classwork_student', { p_student_id: s.id }); loadProgress(); } catch (err) { showPageError(err); }
             } }, '×')));
         });
-        const foot = el('tr', {}, el('td', { class: 'muted' }, t('cw_solved_by')),
-          ...solvedBy.map((n) => el('td', { class: 'center muted' }, `${n}/${p.students.length}`)), el('td', {}), el('td', {}));
+        const foot = el('tr', {}, board ? el('td', {}) : null, el('td', { class: 'muted' }, t('cw_solved_by')),
+          ...solvedBy.map((n) => el('td', { class: 'center muted' }, `${n}/${p.students.length}`)), el('td', {}), board ? el('td', {}) : null, el('td', {}));
         const gameTasks = p.tasks.filter((task) => task.kind === 'game' && p.students.some((st) => st.solutions[task.id] && st.solutions[task.id].publishedAt));
-        box.replaceChildren(
+        box.replaceChildren(...[
           gameTasks.length ? el('div', { class: 'row', style: 'margin-bottom:8px' }, gameTasks.map((task) => el('button', { type: 'button', class: 'secondary small',
             onclick: () => showGames(task, p.students) }, '🎮 ' + t('gm_gallery') + ': ' + task.title.slice(0, 40)))) : null,
           el('div', { class: 'table-scroll' }, el('table', { class: 'cw-progress' }, el('thead', {}, head), el('tbody', {}, rows, foot))),
-          el('p', { class: 'muted small', style: 'margin-top:8px' }, t('cw_legend')),
-          p.tasks.some((task) => task.kind === 'game') ? el('p', { class: 'muted small', style: 'margin-top:4px' }, t('gm_legend')) : null);
+          el('p', { class: 'muted small', style: 'margin-top:8px' }, t(board ? 'hk_legend' : 'cw_legend')),
+          p.tasks.some((task) => task.kind === 'game') ? el('p', { class: 'muted small', style: 'margin-top:4px' }, t('gm_legend')) : null].filter(Boolean));
       } catch (err) { showPageError(err); }
     }
 

@@ -22,12 +22,25 @@
       </form>
     </div>
     <div class="notice" id="closed" hidden data-i18n="cw_closed_msg"></div>
+    <div class="card hk-bar" id="hk-bar" hidden>
+      <span id="hk-state"></span>
+      <span class="hk-clock" id="hk-clock"></span>
+    </div>
+    <div class="card hk-wait" id="hk-wait" hidden>
+      <h2 data-i18n="hk_wait_title"></h2>
+      <p class="muted" data-i18n="hk_wait_text"></p>
+    </div>
     <div class="cw-layout" id="work" hidden>
       <aside class="card cw-list">
         <div class="row spread"><b data-i18n="cw_tasks"></b><span class="muted" id="solved-count"></span></div>
         <div id="task-list"></div>
       </aside>
       <section class="card cw-task" id="task"></section>
+    </div>
+    <div class="card" id="hk-board" hidden>
+      <div class="row spread"><h2 style="margin:0">🏆 <span data-i18n="hk_board"></span></h2>
+        <button type="button" class="secondary small" id="hk-board-refresh" data-i18n="gm_refresh"></button></div>
+      <div id="hk-board-list"></div>
     </div>
     <div class="error" id="err"></div>
   </main>
@@ -45,6 +58,8 @@
     let current = null;        // id открытой задачи
     const editors = new Map(); // id задачи → textarea (переживает перерисовку и обновление списка)
     const lastCheck = new Map(); // id задачи → результат последней проверки на этой странице
+    let hack = false;          // хакатон: только условия, скрытые тесты, баллы и таймер
+    let clockOffset = 0;       // часы сервера минус часы этого компьютера
 
     const showError = (err) => { document.getElementById('err').textContent = err ? err.message : ''; };
     const draftKey = (taskId) => `${storeKey}:task:${taskId}`;
@@ -92,7 +107,7 @@
       let local = null;
       try { local = localStorage.getItem(draftKey(tk.id)); } catch {}
       const server = data.solutions[tk.id] && data.solutions[tk.id].code;
-      area.value = local ?? (server || tk.starter || '');
+      area.value = local ?? (server || (hack ? '' : tk.starter) || '');
       area.addEventListener('input', () => { scheduleSave(tk.id, area.value); setSaveState(tk.id, 'cw_saving'); });
       area.addEventListener('focus', () => (tk.kind === 'game' ? GameKit.warm() : CodeRunner.preload(tk.lang)), { once: true });
       // Черновик с этого устройства новее, чем на сервере: досылаем.
@@ -110,14 +125,29 @@
         if (sol && sol.code) return { icon: '✎', cls: 'writing', hint: t('cw_cell_writing') };
         return { icon: '', cls: '', hint: '' };
       }
+      if (hack) {
+        const sc = taskScore(tk);
+        if (sol && sol.solvedAt) return { icon: `${sc}/${tk.points}`, cls: 'solved', hint: t('cw_cell_solved') };
+        if (sol && sol.total) return { icon: `${sc}/${tk.points}`, cls: sc ? 'partial' : 'writing', hint: t('hk_cell_hint').replace('{p}', sol.bestPassed ?? 0).replace('{n}', sol.total) };
+        if (sol && sol.code) return { icon: '✎', cls: 'writing', hint: t('cw_cell_writing') };
+        return { icon: `${tk.points}`, cls: '', hint: t('hk_points_short').replace('{n}', tk.points) };
+      }
       if (sol && sol.solvedAt) return { icon: '✓', cls: 'solved', hint: t('cw_cell_solved') };
       if (sol && sol.total) return { icon: `${sol.passed}/${sol.total}`, cls: 'partial', hint: t('cw_cell_partial') };
       if (sol && sol.code) return { icon: '✎', cls: 'writing', hint: t('cw_cell_writing') };
       return { icon: '', cls: '', hint: '' };
     }
+    // Баллы за задачу в хакатоне — по лучшей попытке.
+    function taskScore(tk) {
+      const sol = data.solutions[tk.id];
+      const n = tk.tests.length;
+      return sol && n ? Math.round(tk.points * Math.min(sol.bestPassed || 0, n) / n) : 0;
+    }
     function renderList() {
       const solved = data.tasks.filter((tk) => data.solutions[tk.id] && data.solutions[tk.id].solvedAt).length;
-      document.getElementById('solved-count').textContent = t('cw_solved_of').replace('{k}', solved).replace('{n}', data.tasks.length);
+      document.getElementById('solved-count').textContent = hack
+        ? t('hk_my_score').replace('{k}', data.tasks.reduce((sum, tk) => sum + taskScore(tk), 0)).replace('{n}', data.tasks.reduce((sum, tk) => sum + tk.points, 0))
+        : t('cw_solved_of').replace('{k}', solved).replace('{n}', data.tasks.length);
       const list = document.getElementById('task-list');
       if (!data.tasks.length) { list.replaceChildren(el('p', { class: 'muted' }, t('cw_no_tasks_student'))); return; }
       list.replaceChildren(...data.tasks.map((tk, i) => {
@@ -155,7 +185,7 @@
       const out = el('div');
       const runBtn = el('button', { type: 'button', class: 'secondary' }, t('code_run'));
       const checkBtn = el('button', { type: 'button' }, t('cw_check'));
-      const busy = (on) => { runBtn.disabled = on; checkBtn.disabled = on || !data.isOpen; };
+      const busy = (on) => { runBtn.disabled = on; checkBtn.disabled = on || !canSubmit(); };
 
       runBtn.addEventListener('click', async () => {
         busy(true); status.className = 'muted'; out.replaceChildren();
@@ -180,16 +210,19 @@
           clearTimeout(pending.get(tk.id)); pending.delete(tk.id);
           const sol = data.solutions[tk.id] || (data.solutions[tk.id] = {});
           Object.assign(sol, { code: src, passed: chk.passed, total: chk.total });
+          if (chk.bestPassed != null) sol.bestPassed = chk.bestPassed;
           if (chk.solved && !sol.solvedAt) sol.solvedAt = new Date().toISOString();
           lastCheck.set(tk.id, { chk, res });
           try { localStorage.setItem(draftKey(tk.id), src); } catch {}
           setSaveState(tk.id, 'cw_saved');
           status.textContent = '';
           renderList();
+          if (hack) loadBoard();
           out.replaceChildren(checkView(tk, chk, res));
         } catch (err) {
           status.className = 'error'; status.textContent = err.message;
           if (err.code === 'classwork_closed') setClosed(true);
+          if (err.code === 'hackathon_over') { data.endsAt = new Date(serverNow() - 1000).toISOString(); tickHack(); }
         } finally { busy(false); }
       });
 
@@ -198,18 +231,20 @@
       busy(false);
 
       box.replaceChildren(...[
-        el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, `${i + 1}. ${tk.title}`), el('span', { class: 'badge' }, CodeRunner.langName(tk.lang))),
+        el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, `${i + 1}. ${tk.title}`),
+          el('span', { class: 'row' }, hack ? el('span', { class: 'badge hk-kind' }, t('hk_points_short').replace('{n}', tk.points)) : null,
+            el('span', { class: 'badge' }, CodeRunner.langName(tk.lang)))),
         tk.text ? el('div', { class: 'sheet-text cw-statement' }, tk.text) : null,
         examples.length ? el('div', { class: 'cw-examples' }, examples.map((x) => el('div', { class: 'cw-example' },
           el('div', {}, el('span', { class: 'muted small' }, t('cw_example').replace('{i}', x.n) + ' · ' + t('code_test_input')), el('pre', { class: 'code-view' }, x.input || ' ')),
           el('div', {}, el('span', { class: 'muted small' }, t('code_test_output')), el('pre', { class: 'code-view' }, x.output || ' '))))) : null,
-        el('p', { class: 'muted small' }, t('cw_tests_info').replace('{n}', tk.tests.length).replace('{h}', hidden)),
+        el('p', { class: 'muted small' }, hack ? t('hk_tests_info').replace('{n}', tk.tests.length) : t('cw_tests_info').replace('{n}', tk.tests.length).replace('{h}', hidden)),
         area,
         el('div', { class: 'row spread', style: 'margin-top:8px' },
           el('span', { class: 'row' }, checkBtn, runBtn, status),
           el('span', { class: 'muted small', id: 'save-state' }, '')),
         el('details', { style: 'margin-top:8px' }, el('summary', { class: 'muted' }, t('code_stdin')), stdin),
-        el('button', { type: 'button', class: 'secondary small', style: 'margin-top:8px', title: t('cw_reset_hint'), onclick: () => {
+        hack ? null : el('button', { type: 'button', class: 'secondary small', style: 'margin-top:8px', title: t('cw_reset_hint'), onclick: () => {
           if (!confirm(t('cw_reset_q'))) return;
           area.value = tk.starter || ''; scheduleSave(tk.id, area.value);
         } }, t('cw_reset')),
@@ -354,6 +389,7 @@
       const box = el('div', { class: 'cw-result' });
       box.append(el('p', { class: chk.solved ? 'ok cw-verdict' : 'warn cw-verdict' },
         chk.solved ? t('cw_all_passed') : t('code_tests_summary').replace('{p}', chk.passed).replace('{n}', chk.total)));
+      if (hack && chk.score != null) box.append(el('p', { class: 'muted' }, t('hk_task_score').replace('{k}', chk.score).replace('{n}', tk.points)));
       if (res.compileError) {
         box.append(el('pre', { class: 'code-output' }, el('span', { class: 'err' }, t('code_compile_error') + ':\n' + res.compileError)));
         return box;
@@ -377,6 +413,68 @@
       return box;
     }
 
+    // ---------- хакатон ----------
+    const serverNow = () => Date.now() + clockOffset;
+    function hkState() {
+      if (!data.startedAt) return 'waiting';
+      if (data.endsAt && Date.parse(data.endsAt) <= serverNow()) return 'over';
+      return 'running';
+    }
+    const canSubmit = () => data.isOpen && (!hack || hkState() === 'running');
+    function fmtLeft(ms) {
+      const sec = Math.max(0, Math.floor(ms / 1000));
+      const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60;
+      return (h ? h + ':' + String(m).padStart(2, '0') : String(m)) + ':' + String(x).padStart(2, '0');
+    }
+    let lastState = null;
+    function tickHack() {
+      if (!hack) return;
+      const state = hkState();
+      document.getElementById('hk-bar').hidden = state === 'waiting';
+      document.getElementById('hk-wait').hidden = state !== 'waiting';
+      document.getElementById('work').hidden = state === 'waiting';
+      const left = data.endsAt ? Date.parse(data.endsAt) - serverNow() : null;
+      const st = document.getElementById('hk-state');
+      st.className = state === 'over' ? 'warn' : '';
+      st.textContent = state === 'over' ? t('hk_over') : t(left == null ? 'hk_running_nolimit' : 'hk_running');
+      const clock = document.getElementById('hk-clock');
+      clock.textContent = state === 'running' && left != null ? fmtLeft(left) : '';
+      clock.classList.toggle('soon', left != null && left < 5 * 60000);
+      if (lastState && lastState !== state) {
+        // Хакатон начался — подтягиваем задачи; закончился — блокируем отправку.
+        if (state === 'over' || lastState === 'waiting') refresh(true);
+        if (current) renderTask();
+      }
+      lastState = state;
+    }
+    async function loadBoard() {
+      const card = document.getElementById('hk-board');
+      card.hidden = !hack || !data.showBoard || hkState() === 'waiting';
+      if (card.hidden) return;
+      const list = document.getElementById('hk-board-list');
+      try {
+        const rows = await rpc('hackathon_board', { p_token: token }, 15000);
+        const total = data.tasks.reduce((sum, tk) => sum + tk.points, 0);
+        if (!rows.length) { list.replaceChildren(el('p', { class: 'muted' }, t('hk_board_empty'))); return; }
+        list.replaceChildren(el('div', { class: 'table-scroll' }, el('table', { class: 'hk-table' },
+          el('thead', {}, el('tr', {}, el('th', { class: 'center' }, t('hk_place')), el('th', {}, t('cw_student')),
+            ...data.tasks.map((tk, k) => el('th', { class: 'center', title: tk.title }, String(k + 1))),
+            el('th', { class: 'center' }, t('hk_score')))),
+          el('tbody', {}, rows.map((r) => el('tr', { class: r.mine ? 'mine' : '' },
+            el('td', { class: 'center hk-rank' }, ({ 1: '🥇', 2: '🥈', 3: '🥉' }[r.rank] || String(r.rank))),
+            el('td', {}, r.name, r.mine ? el('span', { class: 'muted' }, ' ' + t('gm_you')) : null),
+            ...data.tasks.map((tk) => {
+              const x = r.tasks[tk.id] || { score: 0 };
+              return el('td', { class: 'center' + (x.total && x.passed >= x.total ? ' ok' : x.score ? '' : ' muted') }, String(x.score));
+            }),
+            el('td', { class: 'center' }, el('b', {}, String(r.score)), el('span', { class: 'muted small' }, ` / ${total}`))))))));
+      } catch (err) {
+        if (err.code === 'board_off') { data.showBoard = false; card.hidden = true; return; }
+        list.replaceChildren(el('p', { class: 'error' }, err.message));
+      }
+    }
+    document.getElementById('hk-board-refresh').addEventListener('click', loadBoard);
+
     function setClosed(closed) {
       data.isOpen = !closed;
       document.getElementById('closed').hidden = !closed;
@@ -386,9 +484,20 @@
     // ---------- загрузка и обновление ----------
     async function loadAttempt() {
       data = await rpc('classwork_attempt', { p_token: token }, 20000);
+      hack = data.mode === 'hackathon';
+      if (data.now) clockOffset = Date.parse(data.now) - Date.now();
       document.getElementById('who').textContent = data.name;
       document.getElementById('work').hidden = false;
       document.getElementById('closed').hidden = data.isOpen;
+      if (hack) {
+        document.title = '🏁 ' + document.title;
+        tickHack();
+        setInterval(tickHack, 1000);
+        setInterval(() => { if (!document.hidden) loadBoard(); }, 20000);
+        // Ждём старта: проверяем чаще, чтобы задачи появились у всех почти одновременно.
+        setInterval(() => { if (hkState() === 'waiting') refresh(); }, 5000);
+        loadBoard();
+      }
       let saved = null;
       try { saved = Number(localStorage.getItem(storeKey + ':current')); } catch {}
       current = task(saved) ? saved : (data.tasks[0] && data.tasks[0].id) || null;
@@ -398,10 +507,13 @@
     }
 
     // Учитель может добавить или поправить задачи во время урока — подтягиваем изменения, не трогая код ученика.
-    async function refresh() {
-      if (document.hidden) return;
+    async function refresh(force) {
+      if (document.hidden && !force) return;
       try {
         const fresh = await rpc('classwork_attempt', { p_token: token }, 15000);
+        if (fresh.now) clockOffset = Date.parse(fresh.now) - Date.now();
+        const hackChanged = hack && (fresh.startedAt !== data.startedAt || fresh.endsAt !== data.endsAt || fresh.showBoard !== data.showBoard);
+        Object.assign(data, { startedAt: fresh.startedAt, endsAt: fresh.endsAt, showBoard: fresh.showBoard, durationMin: fresh.durationMin });
         const changed = JSON.stringify(fresh.tasks) !== JSON.stringify(data.tasks);
         const wasOpen = data.isOpen;
         // Учитель поставил баллы или написал комментарий к игре — показываем сразу.
@@ -414,10 +526,11 @@
         data.isOpen = fresh.isOpen;
         document.getElementById('closed').hidden = data.isOpen;
         if (changed) {
-          if (current && !task(current)) current = (data.tasks[0] && data.tasks[0].id) || null;
+          if (!current || !task(current)) current = (data.tasks[0] && data.tasks[0].id) || null;
           renderList();
         }
-        if (changed || wasOpen !== data.isOpen || markChanged) renderTask();
+        if (changed || wasOpen !== data.isOpen || markChanged || hackChanged) renderTask();
+        if (hackChanged) { tickHack(); loadBoard(); }
         showError(null);
       } catch (err) {
         if (err.code === 'unauthorized') { try { localStorage.removeItem(storeKey); } catch {} location.reload(); }
@@ -439,6 +552,7 @@
         const cw = await rpc('classwork_by_code', { p_code: code }, 20000);
         showError(null);
         document.getElementById('title').textContent = cw.title;
+        if (cw.mode === 'hackathon') document.querySelector('#join-form p').textContent = t('hk_join_hint');
         document.title = cw.title + ' — AI Marker';
         if (token) {
           try { return await loadAttempt(); } catch (err) {

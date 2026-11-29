@@ -83,6 +83,8 @@ Start the project: a game window with a batyr you can move across the steppe.
    • self.batyr — the Batyr at (100, 160), added to the game with self.add(...).
    • draw_ui(screen) — shows  Energy: <energy>   Respect: <respect>  in the top-left corner.
 
+Note: the game has no ending yet — it keeps running until you press Stop. Winning and losing are added in level 4.
+
 Why OOP: the batyr's energy and respect are protected — nobody outside the class may change them directly. Respect is earned, not set.
 """ + RULES, hints=[
  dict(title='Game loop', cost=10, text='''# The engine runs the game loop for you: about 60 times a second it calls
@@ -135,6 +137,8 @@ Add things the batyr meets on the steppe. Keep everything from level 1.
    • places at least 3 asyks, 1 dastarkhan, 1 aksakal and 1 stone at different places;
    • in update(dt): first super().update(dt) (moves everything), then for every Gift that collides with the batyr call self.batyr.meet(gift). The batyr must not check what kind of gift it is — that is polymorphism.
 
+Note: the game has no ending yet — it keeps running until you press Stop. Winning and losing are added in level 4.
+
 Why OOP: a new tradition or gift is added by writing a new class, without changing Batyr.
 """ + RULES, hints=[
  dict(title='Placing the gifts (map code)', cost=10, text='''# Positions in a list, then one loop:
@@ -173,6 +177,8 @@ Add rivals for national games. Keep everything from levels 1–2.
    • compete(rival) — rival.lose_round(self.get_power()).
 
 4. SteppeGame places at least 2 riders and 1 palvan. Rivals move slowly (any way you like).
+
+Note: the game has no ending yet — it keeps running until you press Stop. Winning and losing are added in level 4.
 
 Why OOP: the festival keeps one shared number of rivals (static), and each national game is played in its own way (overriding).
 """ + RULES, hints=[
@@ -496,10 +502,158 @@ class SteppeGame(Game):
             screen.text("ЖЕҢІС! YOU WIN", 320, 160, 40, "#ffd166", "center")
         if self.state == "lose":
             screen.text("GAME OVER", 320, 160, 40, "#ef233c", "center")
+        if self.state != "play":
+            screen.text("Enter — play again", 320, 210, 18, "white", "center")
 
 
 SteppeGame().run()
 '''
+
+# Эталон по уровням: каждый следующий дописывает предыдущий (как ученик). Уровень 4 — REFERENCE выше.
+BATYR_L1 = '''class Batyr(Entity):
+    def __init__(self, x, y):
+        super().__init__(x, y, 32, 32, image="batyr")
+        self.__energy = 100
+        self.__respect = 0
+{power_init}
+    def get_energy(self):
+        return self.__energy
+
+    def get_respect(self):
+        return self.__respect
+
+    def tire(self, n):
+        self.__energy = max(0, self.__energy - n)
+
+    def rest(self, n):
+        self.__energy = min(100, self.__energy + n)
+
+    def add_respect(self, n):
+        self.__respect = self.__respect + n
+
+    def can_play(self):
+        return self.__energy > 0
+{extra}
+    def update(self, game, dt):
+        speed = 150 * dt
+        if game.key("left"):
+            self.x = self.x - speed
+            self.flip = True
+        if game.key("right"):
+            self.x = self.x + speed
+            self.flip = False
+        if game.key("up"):
+            self.y = self.y - speed
+        if game.key("down"):
+            self.y = self.y + speed
+        self.x = max(0, min(game.width - self.w, self.x))
+        self.y = max(0, min(game.height - self.h, self.y))
+'''
+
+MEET = '''
+    def meet(self, gift):
+        gift.on_meet(self)
+        gift.kill()
+'''
+COMPETE = '''
+    def get_power(self):
+        return self.__power
+
+    def compete(self, rival):
+        rival.lose_round(self.get_power())
+'''
+
+GIFTS = REFERENCE[REFERENCE.index('class Gift(Entity):'):REFERENCE.index('class Rival(Entity):')]
+
+RIVALS_L3 = '''class Rival(Entity):
+    count = 0
+
+    def __init__(self, x, y, skill, strength, image):
+        super().__init__(x, y, 32, 32, image=image)
+        self.__skill = skill
+        self.__strength = strength
+        self.__dir = 1
+        Rival.count = Rival.count + 1
+
+    def get_skill(self):
+        return self.__skill
+
+    def get_strength(self):
+        return self.__strength
+
+    def lose_round(self, n):
+        if not self.alive:
+            return
+        self.__skill = self.__skill - n
+        if self.__skill <= 0:
+            self.kill()
+            Rival.count = Rival.count - 1
+
+    def challenge(self, batyr):
+        batyr.tire(self.get_strength())
+
+    def update(self, game, dt):
+        self.x = self.x + 40 * dt * self.__dir
+        if self.x < 0 or self.x > game.width - self.w:
+            self.__dir = -self.__dir
+        self.flip = self.__dir < 0
+
+
+''' + REFERENCE[REFERENCE.index('class Rider(Rival):'):REFERENCE.index('class SteppeGame(Game):')]
+
+def game_class(gifts, rivals):
+    init = '''class SteppeGame(Game):
+    def __init__(self):
+        super().__init__(640, 360, "Steppe Games")
+        self.background = "#4a5d23"
+        self.batyr = self.add(Batyr(100, 160))
+'''
+    if gifts:
+        init += '''        for x, y in [(200, 50), (420, 50), (300, 250), (560, 220)]:
+            self.add(Asyk(x, y))
+        self.add(Dastarkhan(70, 260))
+        self.add(Aksakal(500, 280))
+        self.add(Stone(330, 110))
+'''
+    if rivals:
+        init += '''        self.add(Rider(220, 230))
+        self.add(Rider(450, 120))
+        self.add(Palvan(400, 250))
+'''
+    upd = ''
+    if gifts:
+        upd = '''
+    def update(self, dt):
+        super().update(dt)
+        for e in list(self.entities):
+            if isinstance(e, Gift) and e.alive and e.collides(self.batyr):
+                self.batyr.meet(e)
+''' + ('''            if isinstance(e, Rival) and e.alive and e.collides(self.batyr) and self.pressed("space"):
+                self.batyr.compete(e)
+''' if rivals else '') + '''        self.entities = [e for e in self.entities if e.alive]
+'''
+    ui = '''
+    def draw_ui(self, screen):
+        screen.rect(0, 0, 330, 30, "#1d3557")
+        screen.text("Energy: " + str(self.batyr.get_energy()) + "   Respect: " + str(self.batyr.get_respect()), 10, 8, 16, "#ffd166")
+'''
+    return init + upd + ui + '''
+
+SteppeGame().run()
+'''
+
+def level_ref(n):
+    batyr = BATYR_L1.format(power_init='        self.__power = 15\n' if n >= 3 else '',
+                            extra=(MEET if n >= 2 else '') + (COMPETE if n >= 3 else ''))
+    parts = ['from engine import *\n\n', batyr, '\n']
+    if n >= 2:
+        parts.append('\n' + GIFTS)
+    if n >= 3:
+        parts.append(RIVALS_L3)
+    parts.append(('\n' if n < 2 else '') + game_class(n >= 2, n >= 3))
+    return ''.join(parts)
+
+REFS = [level_ref(1), level_ref(2), level_ref(3), REFERENCE]
 
 TESTS = [
 # ---------- уровень 1 ----------
@@ -643,20 +797,36 @@ print("frame ok")
 '''],
 ]
 
+def run_test(ref, d):
+    src = "__name__ = 'solution'\n" + ref + "\n\n__name__ = '__main__'\n" + d
+    engine.Game.run = lambda self: None
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            exec(compile(src, 'game.py', 'exec'), {'__name__': 'solution'})
+    except Exception as e:
+        return None
+    return buf.getvalue().rstrip()
+
 out = []
-for lv, tests in zip(LEVELS, TESTS):
+for k, (lv, tests) in enumerate(zip(LEVELS, TESTS)):
     rows = []
     for d in tests:
         d = d.strip() + '\n'
-        src = "__name__ = 'solution'\n" + REFERENCE + "\n\n__name__ = '__main__'\n" + d
-        engine.Game.run = lambda self: None
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            exec(compile(src, 'game.py', 'exec'), {'__name__': 'solution'})
-        rows.append({'input': '', 'output': buf.getvalue().rstrip(), 'visible': False, 'code': d})
+        rows.append({'input': '', 'output': run_test(REFS[k], d), 'visible': False, 'code': d})
+    assert all(r['output'] is not None for r in rows), lv['title']
     assert sum(h['cost'] for h in lv['hints']) < lv['points']
     out.append({'kind': 'game', 'lang': 'python', 'title': lv['title'], 'text': lv['text'].strip(), 'points': lv['points'],
-                'starter': '', 'reference': REFERENCE, 'tests': rows, 'hints': lv['hints'], 'game': {'require': [], 'gallery': False}})
+                'starter': '', 'reference': REFS[k], 'tests': rows, 'hints': lv['hints'], 'game': {'require': [], 'gallery': False}})
+# Каждый следующий эталон проходит тесты прошлых уровней, а эталон уровня — не проходит тесты следующего.
+for k in range(4):
+    for j in range(4):
+        got = [run_test(REFS[k], r['code']) for r in out[j]['tests']]
+        ok = sum(g == r['output'] for g, r in zip(got, out[j]['tests']))
+        if j <= k:
+            assert ok == len(got), ('ref', k + 1, 'level', j + 1, got)
+        elif j == k + 1:
+            assert ok < len(got), ('ref', k + 1, 'passes next level', j + 1)
 js_out = ("// Готовые проекты хакатона: одна тема, уровни от лёгкого к сложному, только ООП + интерфейс игры.\n"
           "// Сгенерировано tools/hackathon-steppe.py (ожидаемый вывод посчитан по эталону). Тексты на английском.\n"
           "const HACKATHON_PROJECTS = { steppe: " + json.dumps({'title': 'Steppe Games', 'brief': BRIEF.strip(), 'tasks': out},

@@ -372,6 +372,7 @@ main.wrap.gm-wide { max-width: 1440px; }
 .hk-panel { border-color: #d6cbfa; }
 .hk-clock { font-size: 28px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); }
 .hk-clock.soon { color: var(--bad); }
+.hk-clock.paused { color: var(--muted, #888); }
 .hk-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 16px; }
 .hk-wait { text-align: center; }
 .hk-rank { font-size: 18px; white-space: nowrap; }

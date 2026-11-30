@@ -1995,6 +1995,11 @@ alter table public.classworks add constraint classworks_mode_check check (mode i
 alter table public.classworks add column if not exists duration_min int;
 alter table public.classworks add column if not exists started_at timestamptz;
 alter table public.classworks add column if not exists ends_at timestamptz;
+-- Пауза хакатона: paused_at — когда учитель нажал «Пауза» (null — не на паузе). Пока пауза, у учеников
+-- задачи закрыты экраном «Пауза» и решения не принимаются; при «Продолжить» ends_at сдвигается на длину паузы, а paused_sec
+-- копит общее время пауз (чтобы смена длительности считала время окончания правильно).
+alter table public.classworks add column if not exists paused_at timestamptz;
+alter table public.classworks add column if not exists paused_sec int not null default 0;
 alter table public.classworks add column if not exists show_board boolean not null default true;
 alter table public.classwork_tasks add column if not exists points int not null default 100;
 -- Лучшая попытка: сколько тестов пройдено и когда этот результат впервые достигнут.
@@ -2091,7 +2096,7 @@ create or replace function public._classwork_json(c public.classworks) returns j
 language sql stable security definer set search_path = public as $$
   select jsonb_build_object('id', c.id, 'title', c.title, 'className', c.class_name, 'code', c.code,
     'isOpen', c.is_open, 'createdAt', c.created_at, 'mode', c.mode,
-    'durationMin', c.duration_min, 'startedAt', c.started_at, 'endsAt', c.ends_at, 'showBoard', c.show_board,
+    'durationMin', c.duration_min, 'startedAt', c.started_at, 'endsAt', c.ends_at, 'pausedAt', c.paused_at, 'showBoard', c.show_board,
     'now', now(), 'brief', c.brief, 'watch', c.watch, 'maxLeaves', c.max_leaves, 'pasteLimit', c.paste_limit,
     'taskCount', (select count(*) from classwork_tasks t where t.classwork_id = c.id),
     'studentCount', (select count(*) from classwork_students s where s.classwork_id = c.id))
@@ -2360,7 +2365,7 @@ begin
   select * into c from classworks where code = upper(trim(p_code));
   if not found then raise exception 'classwork_not_found'; end if;
   if not c.is_open then raise exception 'classwork_closed'; end if;
-  if c.mode = 'hackathon' and c.ends_at is not null and c.ends_at <= now() then raise exception 'hackathon_over'; end if;
+  if c.mode = 'hackathon' and c.ends_at is not null and c.ends_at <= coalesce(c.paused_at, now()) then raise exception 'hackathon_over'; end if;
   if coalesce(trim(p_name), '') = '' then raise exception 'name_required'; end if;
   insert into classwork_students (classwork_id, name) values (c.id, left(trim(p_name), 100)) returning * into s;
   return s.token;
@@ -2380,7 +2385,7 @@ begin
     'title', c.title, 'isOpen', c.is_open, 'name', s.name, 'mode', c.mode,
     'brief', case when hack and c.started_at is null then null else c.brief end,
     'watch', c.watch, 'maxLeaves', c.max_leaves, 'pasteLimit', c.paste_limit, 'locked', s.locked_at is not null,
-    'durationMin', c.duration_min, 'startedAt', c.started_at, 'endsAt', c.ends_at, 'showBoard', c.show_board, 'now', now(),
+    'durationMin', c.duration_min, 'startedAt', c.started_at, 'endsAt', c.ends_at, 'pausedAt', c.paused_at, 'showBoard', c.show_board, 'now', now(),
     -- До старта хакатона задачи не показываем никому.
     'tasks', case when hack and c.started_at is null then '[]'::jsonb else
       coalesce((select jsonb_agg(jsonb_build_object('id', t.id, 'title', t.title, 'text', t.text, 'lang', t.lang,
@@ -2403,6 +2408,19 @@ begin
       from classwork_solutions r where r.student_id = s.id), '{}'::jsonb));
 end $$;
 
+-- Короткое состояние хакатона для частой проверки у ученика (каждые 5 секунд): старт, пауза, конец.
+-- Если что-то поменялось, страница загружает задачи заново через classwork_attempt.
+create or replace function public.classwork_state(p_token uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _cw_student(p_token);
+  c classworks;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  return jsonb_build_object('isOpen', c.is_open, 'locked', s.locked_at is not null, 'startedAt', c.started_at,
+    'endsAt', c.ends_at, 'pausedAt', c.paused_at, 'now', now());
+end $$;
+
 create or replace function public._cw_task_for(s public.classwork_students, p_task_id bigint) returns public.classwork_tasks
 language plpgsql stable security definer set search_path = public as $$
 declare
@@ -2415,7 +2433,9 @@ begin
   if c.mode = 'hackathon' then
     if c.started_at is null then raise exception 'hackathon_not_started'; end if;
     -- 30 секунд запаса: программа ученика могла ещё выполняться, когда время вышло.
-    if c.ends_at is not null and now() > c.ends_at + interval '30 seconds' then raise exception 'hackathon_over'; end if;
+    if c.ends_at is not null and coalesce(c.paused_at, now()) > c.ends_at + interval '30 seconds' then raise exception 'hackathon_over'; end if;
+    -- Пауза: те же 30 секунд запаса на уже запущенную проверку.
+    if c.paused_at is not null and now() > c.paused_at + interval '30 seconds' then raise exception 'hackathon_paused'; end if;
   end if;
   select * into t from classwork_tasks where id = p_task_id and classwork_id = s.classwork_id;
   if not found then raise exception 'not_found'; end if;
@@ -2668,8 +2688,10 @@ begin
   if c.mode <> 'hackathon' then raise exception 'not_hackathon'; end if;
   if p_duration_min is not null and (p_duration_min < 1 or p_duration_min > 1440) then raise exception 'invalid_duration'; end if;
   update classworks set duration_min = p_duration_min, show_board = coalesce(p_show_board, true),
-    ends_at = case when started_at is not null and (ends_at is null or ends_at > now())
-                   then case when p_duration_min is null then null else started_at + make_interval(mins => p_duration_min) end
+    ends_at = case when started_at is not null and (ends_at is null or ends_at > coalesce(paused_at, now()))
+                   then case when p_duration_min is null then null
+                             -- Прошлые паузы прибавляем; текущая прибавится при «Продолжить».
+                             else started_at + make_interval(mins => p_duration_min, secs => paused_sec) end
                    else ends_at end
   where id = c.id returning * into c;
   return _classwork_json(c);
@@ -2677,7 +2699,8 @@ end $$;
 
 -- Управление хакатоном: 'start' — открыть задачи всем и запустить таймер; 'finish' — завершить сейчас;
 -- 'extend' — добавить p_minutes минут (и продолжить уже завершённый); 'restart' — начать заново:
--- результаты и код учеников стираются, ученики остаются, хакатон ждёт нового старта.
+-- результаты и код учеников стираются, ученики остаются, хакатон ждёт нового старта;
+-- 'pause' — остановить таймер и скрыть задачи; 'resume' — продолжить, время окончания сдвигается на длину паузы.
 create or replace function public.hackathon_control(p_id bigint, p_action text, p_minutes int default null) returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare c classworks := _own_classwork(p_id);
@@ -2686,22 +2709,35 @@ begin
   if p_action = 'start' then
     if c.started_at is not null then raise exception 'hackathon_started'; end if;
     if not exists (select 1 from classwork_tasks where classwork_id = c.id) then raise exception 'no_tasks'; end if;
-    update classworks set started_at = now(), is_open = true,
+    update classworks set started_at = now(), is_open = true, paused_at = null, paused_sec = 0,
       ends_at = case when duration_min is null then null else now() + make_interval(mins => duration_min) end
     where id = c.id returning * into c;
   elsif p_action = 'finish' then
     if c.started_at is null then raise exception 'hackathon_not_started'; end if;
-    update classworks set ends_at = least(coalesce(ends_at, now()), now()) where id = c.id returning * into c;
+    update classworks set ends_at = least(coalesce(ends_at, now()), coalesce(paused_at, now())), paused_at = null
+    where id = c.id returning * into c;
   elsif p_action = 'extend' then
     if c.started_at is null then raise exception 'hackathon_not_started'; end if;
     if p_minutes is null or p_minutes < 1 or p_minutes > 600 then raise exception 'invalid_duration'; end if;
     if c.ends_at is null then raise exception 'no_time_limit'; end if;
-    update classworks set ends_at = greatest(ends_at, now()) + make_interval(mins => p_minutes) where id = c.id returning * into c;
+    update classworks set ends_at = greatest(ends_at, coalesce(paused_at, now())) + make_interval(mins => p_minutes) where id = c.id returning * into c;
+  elsif p_action = 'pause' then
+    if c.started_at is null then raise exception 'hackathon_not_started'; end if;
+    if c.ends_at is not null and c.ends_at <= now() then raise exception 'hackathon_over'; end if;
+    if c.paused_at is null then
+      update classworks set paused_at = now() where id = c.id returning * into c;
+    end if;
+  elsif p_action = 'resume' then
+    if c.paused_at is not null then
+      update classworks set ends_at = ends_at + (now() - paused_at),
+        paused_sec = paused_sec + greatest(0, extract(epoch from now() - paused_at)::int), paused_at = null
+      where id = c.id returning * into c;
+    end if;
   elsif p_action = 'restart' then
     delete from classwork_solutions r using classwork_students st where st.id = r.student_id and st.classwork_id = c.id;
     delete from classwork_events ev using classwork_students st where st.id = ev.student_id and st.classwork_id = c.id;
     update classwork_students set locked_at = null where classwork_id = c.id;
-    update classworks set started_at = null, ends_at = null where id = c.id returning * into c;
+    update classworks set started_at = null, ends_at = null, paused_at = null, paused_sec = 0 where id = c.id returning * into c;
   else
     raise exception 'invalid_action';
   end if;
@@ -2761,7 +2797,7 @@ declare
 begin
   select * into c from classworks where id = s.classwork_id;
   if not c.watch or not c.is_open or s.locked_at is not null
-     or (c.mode = 'hackathon' and (c.started_at is null or (c.ends_at is not null and c.ends_at <= now()))) then
+     or (c.mode = 'hackathon' and (c.started_at is null or c.paused_at is not null or (c.ends_at is not null and c.ends_at <= now()))) then
     return s.locked_at is not null;
   end if;
   select type into last_focus from classwork_events

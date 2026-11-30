@@ -57,9 +57,10 @@
       ));
       list.append(el('div', { class: 'table-scroll' }, el('table', {}, el('tbody', {}, rows))));
     }
-    // Состояние хакатона: ждёт старта, идёт или завершён (время сверяем с часами сервера).
+    // Состояние хакатона: ждёт старта, идёт, на паузе или завершён (время сверяем с часами сервера).
     function hkState(x) {
       if (!x.startedAt) return 'waiting';
+      if (x.pausedAt) return 'paused';
       if (x.endsAt && new Date(x.endsAt) <= new Date(x.now)) return 'over';
       return 'running';
     }

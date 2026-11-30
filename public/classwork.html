@@ -54,6 +54,13 @@
     <div class="error" id="err"></div>
   </main>
   <div class="strict-toast" id="toast" role="alert" hidden></div>
+  <dialog id="ask-dialog" class="confirm-dialog">
+    <p id="ask-text"></p>
+    <div class="row spread">
+      <button type="button" class="secondary" id="ask-cancel" data-i18n="cancel"></button>
+      <button type="button" id="ask-ok" data-i18n="confirm_yes"></button>
+    </div>
+  </dialog>
   <dialog id="play-dialog" class="confirm-dialog wide-dialog">
     <div class="row spread"><h3 id="pd-title" style="margin:0"></h3><button type="button" class="secondary small" id="pd-close" data-i18n="close"></button></div>
     <div id="pd-stage"></div>
@@ -149,6 +156,21 @@
       return { icon: '', cls: '', hint: '' };
     }
     // Баллы за задачу в хакатоне — по лучшей попытке; открытые подсказки уменьшают максимум.
+    // Вопрос «да/нет» внутри страницы. Системный confirm() снимает фокус с окна
+    // (blur), и контроль засчитывал это как уход со страницы → блокировка.
+    function ask(text) {
+      const dlg = document.getElementById('ask-dialog');
+      document.getElementById('ask-text').textContent = text;
+      return new Promise((resolve) => {
+        const ok = document.getElementById('ask-ok'), no = document.getElementById('ask-cancel');
+        const done = (v) => { ok.onclick = no.onclick = dlg.oncancel = null; if (dlg.open) dlg.close(); resolve(v); };
+        ok.onclick = () => done(true);
+        no.onclick = () => done(false);
+        dlg.oncancel = (e) => { e.preventDefault(); done(false); };
+        dlg.showModal();
+        no.focus();
+      });
+    }
     function hintCost(tk) {
       const used = (data.solutions[tk.id] && data.solutions[tk.id].hintsUsed) || [];
       return used.reduce((sum, k) => sum + (((tk.hints || [])[k] || {}).cost || 0), 0);
@@ -179,7 +201,7 @@
             const btn = el('button', { type: 'button', class: 'secondary small', disabled: !canSubmit() },
               '💡 ' + name + (hack && h.cost ? ' · ' + t('hint_cost_btn').replace('{n}', h.cost) : ''));
             btn.addEventListener('click', async () => {
-              if (hack && h.cost && !confirm(t('hint_open_q').replace('{n}', h.cost).replace('{k}', Math.max(0, taskMax(tk) - h.cost)))) return;
+              if (hack && h.cost && !(await ask(t('hint_open_q').replace('{n}', h.cost).replace('{k}', Math.max(0, taskMax(tk) - h.cost))))) return;
               btn.disabled = true;
               try {
                 const res = await rpc('classwork_hint', { p_token: token, p_task_id: tk.id, p_index: k }, 15000);
@@ -310,8 +332,8 @@
           el('span', { class: 'row' }, checkBtn, runBtn, status),
           el('span', { class: 'muted small', id: 'save-state' }, '')),
         el('details', { style: 'margin-top:8px' }, el('summary', { class: 'muted' }, t('code_stdin')), stdin),
-        hack ? null : el('button', { type: 'button', class: 'secondary small', style: 'margin-top:8px', title: t('cw_reset_hint'), onclick: () => {
-          if (!confirm(t('cw_reset_q'))) return;
+        hack ? null : el('button', { type: 'button', class: 'secondary small', style: 'margin-top:8px', title: t('cw_reset_hint'), onclick: async () => {
+          if (!(await ask(t('cw_reset_q')))) return;
           area.value = tk.starter || ''; scheduleSave(tk.id, area.value);
         } }, t('cw_reset')),
         out].filter(Boolean));
@@ -403,8 +425,8 @@
               el('span', { class: 'muted small', id: 'save-state' }, '')),
             info,
             el('div', { class: 'row', style: 'margin-top:8px' },
-              el('button', { type: 'button', class: 'secondary small', title: t('cw_reset_hint'), onclick: () => {
-                if (!confirm(t('cw_reset_q'))) return;
+              el('button', { type: 'button', class: 'secondary small', title: t('cw_reset_hint'), onclick: async () => {
+                if (!(await ask(t('cw_reset_q')))) return;
                 area.value = tk.starter || ''; scheduleSave(tk.id, area.value); showBadges();
               } }, t('cw_reset')))),
           el('div', { class: 'gm-side' }, st.node,
@@ -442,10 +464,10 @@
       };
       // Продолжить с кода предыдущего уровня (своего).
       const before = data.tasks[i - 1];
-      const carry = before && before.kind === 'game' ? el('button', { type: 'button', class: 'secondary small', title: t('hkp_continue_hint'), onclick: () => {
+      const carry = before && before.kind === 'game' ? el('button', { type: 'button', class: 'secondary small', title: t('hkp_continue_hint'), onclick: async () => {
         const code = editorFor(before).value;
         if (!code.trim()) { status.className = 'warn'; status.textContent = t('hkp_continue_empty'); return; }
-        if (area.value.trim() && area.value !== code && !confirm(t('hkp_continue_q'))) return;
+        if (area.value.trim() && area.value !== code && !(await ask(t('hkp_continue_q')))) return;
         area.value = code; scheduleSave(tk.id, code); setSaveState(tk.id, 'cw_saving');
       } }, t('hkp_continue').replace('{n}', i)) : null;
 

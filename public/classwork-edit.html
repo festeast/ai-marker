@@ -44,6 +44,8 @@
       <p class="muted small" style="margin-top:4px" data-i18n="hk_duration_hint"></p>
       <div class="row" style="margin-top:12px">
         <button type="button" id="hk-start" data-i18n="hk_start"></button>
+        <button type="button" class="secondary" id="hk-pause" data-i18n="hk_pause"></button>
+        <button type="button" id="hk-resume" data-i18n="hk_resume"></button>
         <button type="button" class="secondary" id="hk-extend" data-i18n="hk_extend"></button>
         <button type="button" class="danger" id="hk-finish" data-i18n="hk_finish"></button>
         <button type="button" class="secondary small" id="hk-restart" data-i18n="hk_restart" data-i18n-title="hk_restart_hint"></button>
@@ -219,6 +221,7 @@
     const serverNow = () => Date.now() + clockOffset;
     function hkState() {
       if (!cw.startedAt) return 'waiting';
+      if (cw.pausedAt) return 'paused';
       if (cw.endsAt && Date.parse(cw.endsAt) <= serverNow()) return 'over';
       return 'running';
     }
@@ -236,14 +239,18 @@
       const state = hkState();
       const stateBox = document.getElementById('hk-state');
       stateBox.className = state === 'running' ? 'ok' : state === 'over' ? 'muted' : 'warn';
+      // На паузе таймер стоит: показываем, сколько оставалось в момент паузы.
+      const left = !cw.endsAt ? null : Date.parse(cw.endsAt) - (state === 'paused' ? Date.parse(cw.pausedAt) : serverNow());
       stateBox.textContent = t('hk_state_' + state + '_teacher')
         .replace('{start}', cw.startedAt ? fmtTime(cw.startedAt) : '')
         .replace('{end}', cw.endsAt ? fmtTime(cw.endsAt) : '');
       const clock = document.getElementById('hk-clock');
-      clock.textContent = state === 'running' && cw.endsAt ? fmtLeft(Date.parse(cw.endsAt) - serverNow())
-        : state === 'running' ? t('hk_no_limit') : '';
+      clock.textContent = (state === 'running' || state === 'paused') ? (left != null ? fmtLeft(left) : t('hk_no_limit')) : '';
+      clock.classList.toggle('paused', state === 'paused');
       document.getElementById('hk-start').hidden = state !== 'waiting';
-      document.getElementById('hk-finish').hidden = state !== 'running';
+      document.getElementById('hk-pause').hidden = state !== 'running';
+      document.getElementById('hk-resume').hidden = state !== 'paused';
+      document.getElementById('hk-finish').hidden = state !== 'running' && state !== 'paused';
       document.getElementById('hk-extend').hidden = state === 'waiting' || !cw.endsAt;
       document.getElementById('hk-restart').hidden = state === 'waiting';
     }
@@ -265,6 +272,8 @@
     document.getElementById('hk-start').addEventListener('click', () => hackAction('start', null, t('hk_start_q')));
     document.getElementById('hk-finish').addEventListener('click', () => hackAction('finish', null, t('hk_finish_q')));
     document.getElementById('hk-extend').addEventListener('click', () => hackAction('extend', 10));
+    document.getElementById('hk-pause').addEventListener('click', () => hackAction('pause'));
+    document.getElementById('hk-resume').addEventListener('click', () => hackAction('resume'));
     document.getElementById('hk-restart').addEventListener('click', () => hackAction('restart', null, t('hk_restart_q')));
     document.getElementById('hk-save').addEventListener('click', async () => {
       const msg = document.getElementById('hk-msg');

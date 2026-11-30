@@ -39,6 +39,10 @@
       <h2 data-i18n="hk_wait_title"></h2>
       <p class="muted" data-i18n="hk_wait_text"></p>
     </div>
+    <div class="card hk-wait" id="hk-paused" hidden>
+      <h2 data-i18n="hk_paused_title"></h2>
+      <p class="muted" data-i18n="hk_paused_text"></p>
+    </div>
     <div class="cw-layout" id="work" hidden>
       <aside class="card cw-list">
         <div class="row spread"><b data-i18n="cw_tasks"></b><span class="muted" id="solved-count"></span></div>
@@ -312,6 +316,7 @@
         if (err.code === 'classwork_closed') setClosed(true);
         if (err.code === 'attempt_locked') setLocked(true);
         if (err.code === 'hackathon_over') { data.endsAt = new Date(serverNow() - 1000).toISOString(); tickHack(); }
+        if (err.code === 'hackathon_paused') refresh(true);
       }
     }
 
@@ -558,6 +563,7 @@
     const serverNow = () => Date.now() + clockOffset;
     function hkState() {
       if (!data.startedAt) return 'waiting';
+      if (data.pausedAt) return 'paused';
       if (data.endsAt && Date.parse(data.endsAt) <= serverNow()) return 'over';
       return 'running';
     }
@@ -573,17 +579,21 @@
       const state = hkState();
       document.getElementById('hk-bar').hidden = state === 'waiting';
       document.getElementById('hk-wait').hidden = state !== 'waiting' || !!data.locked;
-      document.getElementById('work').hidden = state === 'waiting' || !!data.locked;
-      const left = data.endsAt ? Date.parse(data.endsAt) - serverNow() : null;
+      document.getElementById('hk-paused').hidden = state !== 'paused' || !!data.locked;
+      document.getElementById('work').hidden = state === 'waiting' || state === 'paused' || !!data.locked;
+      // На паузе таймер стоит: оставшееся время считаем от момента паузы.
+      const left = data.endsAt ? Date.parse(data.endsAt) - (state === 'paused' ? Date.parse(data.pausedAt) : serverNow()) : null;
       const st = document.getElementById('hk-state');
-      st.className = state === 'over' ? 'warn' : '';
-      st.textContent = state === 'over' ? t('hk_over') : t(left == null ? 'hk_running_nolimit' : 'hk_running');
+      st.className = state === 'over' || state === 'paused' ? 'warn' : '';
+      st.textContent = state === 'over' ? t('hk_over') : state === 'paused' ? (left == null ? t('hk_paused_title') : t('hk_paused_bar'))
+        : t(left == null ? 'hk_running_nolimit' : 'hk_running');
       const clock = document.getElementById('hk-clock');
-      clock.textContent = state === 'running' && left != null ? fmtLeft(left) : '';
+      clock.textContent = (state === 'running' || state === 'paused') && left != null ? fmtLeft(left) : '';
       clock.classList.toggle('soon', left != null && left < 5 * 60000);
+      clock.classList.toggle('paused', state === 'paused');
       if (lastState && lastState !== state) {
-        // Хакатон начался — подтягиваем задачи; закончился — блокируем отправку.
-        if (state === 'over' || lastState === 'waiting') refresh(true);
+        // Хакатон начался или продолжился после паузы — подтягиваем задачи; закончился — блокируем отправку.
+        if (state === 'over' || lastState === 'waiting' || lastState === 'paused') refresh(true);
         if (current) renderTask();
       }
       lastState = state;
@@ -716,7 +726,9 @@
         setInterval(tickHack, 1000);
         setInterval(() => { if (!document.hidden) loadBoard(); }, 20000);
         // Ждём старта: проверяем чаще, чтобы задачи появились у всех почти одновременно.
-        setInterval(() => { if (hkState() === 'waiting') refresh(); }, 5000);
+        // Каждые 5 секунд — короткая проверка состояния: старт, пауза, продолжение, завершение
+        // доходят до всех почти одновременно. Изменилось — загружаем задачи заново.
+        setInterval(pollHackState, 5000);
         loadBoard();
       }
       let saved = null;
@@ -727,14 +739,23 @@
       setInterval(refresh, 30000);
     }
 
+    async function pollHackState() {
+      if (document.hidden && hkState() !== 'waiting') return;
+      try {
+        const x = await rpc('classwork_state', { p_token: token }, 10000);
+        if (x.startedAt !== data.startedAt || x.endsAt !== data.endsAt || x.pausedAt !== data.pausedAt
+            || x.isOpen !== data.isOpen || !!x.locked !== !!data.locked) refresh(true);
+      } catch {}
+    }
+
     // Учитель может добавить или поправить задачи во время урока — подтягиваем изменения, не трогая код ученика.
     async function refresh(force) {
       if (document.hidden && !force) return;
       try {
         const fresh = await rpc('classwork_attempt', { p_token: token }, 15000);
         if (fresh.now) clockOffset = Date.parse(fresh.now) - Date.now();
-        const hackChanged = hack && (fresh.startedAt !== data.startedAt || fresh.endsAt !== data.endsAt || fresh.showBoard !== data.showBoard);
-        Object.assign(data, { startedAt: fresh.startedAt, endsAt: fresh.endsAt, showBoard: fresh.showBoard, durationMin: fresh.durationMin,
+        const hackChanged = hack && (fresh.startedAt !== data.startedAt || fresh.endsAt !== data.endsAt || fresh.pausedAt !== data.pausedAt || fresh.showBoard !== data.showBoard);
+        Object.assign(data, { startedAt: fresh.startedAt, endsAt: fresh.endsAt, pausedAt: fresh.pausedAt, showBoard: fresh.showBoard, durationMin: fresh.durationMin,
           brief: fresh.brief, watch: fresh.watch, maxLeaves: fresh.maxLeaves, pasteLimit: fresh.pasteLimit });
         if (!!fresh.locked !== !!data.locked) setLocked(fresh.locked);
         showBrief(); showWatchNote();

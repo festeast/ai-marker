@@ -997,6 +997,29 @@ set role authenticated;
 set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
 select hackathon_control(:hk_id, 'extend', 10) as hx \gset
 select pg_temp.check((:'hx'::jsonb->>'endsAt')::timestamptz > now() + interval '9 minutes', 'продлили на 10 минут');
+-- пауза: таймер стоит, решения не принимаются; «Продолжить» сдвигает конец на длину паузы
+select hackathon_control(:hk_id, 'pause') as hp \gset
+select pg_temp.check(:'hp'::jsonb->>'pausedAt' is not null, 'хакатон на паузе');
+reset role;
+update classworks set paused_at = now() - interval '5 minutes' where id = :hk_id;
+select ends_at as hk_end_before from classworks where id = :hk_id \gset
+set role anon;
+select pg_temp.check(classwork_attempt(:'ht1')->>'pausedAt' is not null, 'ученик видит паузу');
+select pg_temp.check(classwork_state(:'ht1')->>'pausedAt' is not null, 'короткое состояние тоже видит паузу');
+select pg_temp.expect_error(format('select classwork_check(%L, %s, %L, %L)', :'ht1', :h2, 'x', '[]'), 'hackathon_paused');
+select pg_temp.expect_error(format('select classwork_save(%L, %s, %L)', :'ht1', :h2, 'x'), 'hackathon_paused');
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select hackathon_control(:hk_id, 'resume') as hr2 \gset
+select pg_temp.check(:'hr2'::jsonb->>'pausedAt' is null
+  and (:'hr2'::jsonb->>'endsAt')::timestamptz between :'hk_end_before'::timestamptz + interval '299 seconds' and :'hk_end_before'::timestamptz + interval '301 seconds',
+  'после паузы конец сдвинулся на 5 минут');
+reset role;
+select pg_temp.check((select paused_sec from classworks where id = :hk_id) between 299 and 301, 'длина пауз запомнена');
+set role authenticated;
+select hackathon_control(:hk_id, 'pause');
+select hackathon_control(:hk_id, 'finish') as hf2 \gset
+select pg_temp.check(:'hf2'::jsonb->>'pausedAt' is null, 'завершение снимает паузу');
 select pg_temp.check(copy_classwork(:hk_id, 'Хакатон 2')->>'mode' = 'hackathon', 'копия — тоже хакатон');
 select hackathon_control(:hk_id, 'restart') as hr \gset
 select pg_temp.check(:'hr'::jsonb->>'startedAt' is null and (classwork_progress(:hk_id)->'board'->0->>'score')::int = 0, 'начали заново: результаты стёрты');

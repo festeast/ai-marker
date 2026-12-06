@@ -548,32 +548,25 @@
       setTimeout(() => loadRoom(true), 0);
       return wrap;
     }
-    // Этап 3: файл игры с пустыми методами — ученик сам находит класс и пишет метод на Python.
+    // Этап 3: у каждого своё место в общем файле игры. Ученик правит только свой метод (сначала он
+    // с ошибкой, как в игре), а общий экран показывает весь файл команды и что пишет каждый.
     let pyView = null;
+    let pyLive = null; // { key, code } — что ученик печатает прямо сейчас (на общем экране сразу)
     function pyCard(g) {
-      const skel = ProblemKit.skeleton(g);
-      let file = data.pyFile || '';
-      try { const d = localStorage.getItem(storeKey + ':py'); if (d) file = d; } catch {}
-      if (!file.trim()) file = skel;
-      const area = ProblemKit.codeEditor(el('textarea', { class: 'code-input pm-py-file', rows: 30 }));
-      area.value = file;
-      const saveState = el('span', { class: 'muted small' });
-      let saveTimer = null;
-      const save = async () => {
-        clearTimeout(saveTimer); saveTimer = null;
-        try { await rpc('problem_py_save', { p_token: token, p_file: area.value }, 15000); saveState.textContent = t('cw_saved'); }
-        catch (err) { saveState.textContent = t('cw_save_failed'); if (err.code === 'attempt_locked') setLocked(true); }
+      const tasks = g.problems.map((key) => data.tasks.find((x) => x.key === key)).filter(Boolean);
+      const startCode = (tk) => {
+        const sol = data.solutions[tk.id] || {};
+        let code = sol.pyDraft || sol.pyCode || '';
+        try { const d = localStorage.getItem(storeKey + ':py:' + tk.id); if (d) code = d; } catch {}
+        return code.trim() ? code : ProblemKit.buggyMethod(g, tk.key);
       };
-      area.addEventListener('input', () => {
-        saveState.textContent = t('cw_saving');
-        try { localStorage.setItem(storeKey + ':py', area.value); } catch {}
-        clearTimeout(saveTimer); saveTimer = setTimeout(save, 2500);
-      });
+      const area = ProblemKit.codeEditor(el('textarea', { class: 'code-input pm-py-file', rows: 14 }));
+      const sig = el('div', { class: 'pm-py-where' });
+      const saveState = el('span', { class: 'muted small' });
       const pyStatus = (tk) => {
         const sol = data.solutions[tk.id] || {};
         return sol.pySolvedAt ? ' ✓' : sol.pyChecks ? ` (${sol.pyPassed || 0}/${sol.pyTotal || '?'})` : '';
       };
-      const tasks = g.problems.map((key) => data.tasks.find((x) => x.key === key)).filter(Boolean);
       const pick = el('select', { style: 'margin:0;max-width:340px' });
       const fillPick = () => {
         const v = pick.value || String(data.taskId);
@@ -581,16 +574,36 @@
         pick.value = v;
       };
       fillPick();
+      const current = () => tasks.find((x) => String(x.id) === pick.value);
+      let saveTimer = null, savingFor = null;
+      const save = async () => {
+        clearTimeout(saveTimer); saveTimer = null;
+        const tk = savingFor; if (!tk) return;
+        try { await rpc('problem_py_draft', { p_token: token, p_task_id: tk.id, p_code: area.value }, 15000); saveState.textContent = t('cw_saved'); }
+        catch (err) { saveState.textContent = t('cw_save_failed'); if (err.code === 'attempt_locked') setLocked(true); }
+      };
+      area.addEventListener('input', () => {
+        const tk = current(); if (!tk) return;
+        saveState.textContent = t('cw_saving');
+        try { localStorage.setItem(storeKey + ':py:' + tk.id, area.value); } catch {}
+        pyLive = { key: tk.key, code: area.value };
+        renderTeamFile();
+        if (savingFor && savingFor !== tk && saveTimer) save();
+        savingFor = tk;
+        clearTimeout(saveTimer); saveTimer = setTimeout(save, 1500);
+      });
       const side = el('div', { class: 'pm-py-side' });
       const results = el('div', { class: 'pm-results' });
       const status = el('span', { class: 'muted small' });
-      const screen = GameKit.stage({});
-      const gameBox = el('div', { hidden: true, style: 'margin-top:10px' }, screen.node);
-      const showSide = async () => {
+      const showTask = async () => {
+        if (saveTimer) await save();
         if (pyView) { pyView.dispose(); pyView = null; }
-        const tk = tasks.find((x) => String(x.id) === pick.value);
-        if (!tk) return;
+        const tk = current(); if (!tk) return;
         const p = PG.problems[tk.key];
+        area.value = startCode(tk);
+        pyLive = { key: tk.key, code: area.value };
+        sig.replaceChildren('📍 ', t('pm_py_where').replace('{c}', p.cls).replace('{m}', p.method));
+        renderTeamFile();
         const blocks = (data.solutions[tk.id] || {}).blocks;
         const host = el('div', { class: 'pm-blockly pm-py-blocks' });
         side.replaceChildren(
@@ -602,32 +615,30 @@
           try { await ProblemBlocks.load(); pyView = ProblemBlocks.mount(host, p, { state: blocks, readOnly: true }); } catch {}
         }
       };
-      pick.addEventListener('change', showSide);
-      setTimeout(showSide, 0);
+      pick.addEventListener('change', showTask);
+      setTimeout(showTask, 0);
       const checkBtn = el('button', { type: 'button' }, '✔ ' + t('pm_py_check'));
       checkBtn.addEventListener('click', async () => {
-        const tk = tasks.find((x) => String(x.id) === pick.value);
-        if (!tk) return;
+        const tk = current(); if (!tk) return;
         const p = PG.problems[tk.key];
         results.replaceChildren();
         if (saveTimer) save();
-        const found = ProblemKit.extractMethod(area.value, p.cls, p.method);
-        if (found.error) {
-          results.replaceChildren(el('p', { class: 'pm-why' }, '🤔 ', t('pm_py_err_' + found.error)
-            .replace(/\{c\}/g, p.cls).replace(/\{m\}/g, p.method).replace(/\{w\}/g, found.where || '')));
+        const bad = ProblemKit.checkHeader(area.value, p);
+        if (bad) {
+          results.replaceChildren(el('p', { class: 'pm-why' }, '🤔 ', t('pm_py_err_' + bad).replace(/\{c\}/g, p.cls).replace(/\{m\}/g, p.method)));
           return;
         }
         checkBtn.disabled = true;
         try {
-          const res = await ProblemKit.check(tk, p, found.code, (k) => { status.textContent = t(k); });
+          const res = await ProblemKit.check(tk, p, area.value, (k) => { status.textContent = t(k); });
           status.textContent = t('cw_checking');
           const chk = await rpc('problem_py_check', {
-            p_token: token, p_task_id: tk.id, p_code: found.code,
+            p_token: token, p_task_id: tk.id, p_code: area.value,
             p_results: res.map((r) => ({ output: (r.output || '').slice(0, 20000), error: (r.error || '').slice(0, 2000), timeout: !!r.timeout })),
           }, 20000);
           status.textContent = '';
           const sol = data.solutions[tk.id] || (data.solutions[tk.id] = {});
-          Object.assign(sol, { pyPassed: chk.passed, pyTotal: chk.total, pyChecks: (sol.pyChecks || 0) + 1 });
+          Object.assign(sol, { pyPassed: chk.passed, pyTotal: chk.total, pyChecks: (sol.pyChecks || 0) + 1, pyDraft: area.value });
           if (chk.solved && !sol.pySolvedAt) sol.pySolvedAt = new Date().toISOString();
           results.replaceChildren(ProblemKit.resultsView(p, tk, res, chk));
           fillPick();
@@ -637,17 +648,47 @@
           if (err.code === 'attempt_locked') setLocked(true);
         } finally { checkBtn.disabled = false; }
       });
-      return el('div', { class: 'card pm-py' },
+      const mine = el('div', { class: 'card pm-py' },
         el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, '🐍 ' + t('pm_py_title')), saveState),
         el('p', { class: 'muted' }, t('pm_py_intro')),
         el('div', { class: 'row' }, el('label', { class: 'row', style: 'margin:0' }, el('span', {}, t('pm_py_pick')), pick), checkBtn,
-          el('button', { type: 'button', class: 'secondary small', onclick: () => { gameBox.hidden = false; screen.run(ProblemKit.gameCode(g, ProblemKit.fileFixes(g, area.value))); } }, '▶ ' + t('pm_py_play')),
           el('button', { type: 'button', class: 'secondary small', onclick: async () => {
-            if (!(await ask(t('pm_py_reset_q')))) return;
-            area.value = skel; area.dispatchEvent(new Event('input'));
+            const tk = current(); if (!tk || !(await ask(t('pm_py_reset_q')))) return;
+            area.value = ProblemKit.buggyMethod(g, tk.key); area.dispatchEvent(new Event('input'));
           } }, '↺ ' + t('pm_py_reset')), status),
-        el('div', { class: 'pm-py-grid' }, area, side),
-        results, gameBox);
+        el('div', { class: 'pm-py-grid' }, el('div', {}, sig, area), side),
+        results);
+      const screen = el('div', { class: 'card pm-screen' },
+        el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, '🖥 ' + t('pm_screen_title')), el('span', { class: 'muted small' }, t('pm_screen_live'))),
+        el('p', { class: 'muted small' }, t('pm_screen_intro')),
+        el('div', { id: 'pm-team-file', class: 'pm-team-file' }));
+      return el('div', {}, mine, screen);
+    }
+
+    // Общий экран: весь файл игры команды. На месте каждого метода — что там сейчас написано.
+    function renderTeamFile() {
+      const box = document.getElementById('pm-team-file');
+      if (!box) return;
+      const g = PG.games.find((x) => x.id === data.room);
+      const drafts = (room && room.pyDrafts) || {};
+      const passed = (room && room.pyFixes) || {};
+      const meKey = pyLive && pyLive.key;
+      box.replaceChildren(...ProblemKit.parts(g).map((part) => {
+        if (!part.key) return el('pre', { class: 'pm-tf-code' }, part.text);
+        const p = PG.problems[part.key];
+        const d = drafts[part.key], ok = passed[part.key];
+        const live = meKey === part.key ? pyLive.code : null;
+        const code = live != null ? live : d ? d.code : ok ? ok.code : part.text;
+        const owners = room ? room.members.filter((m) => m.key === part.key).map((m) => m.name) : [];
+        const who = live != null ? (data.name || '') : d ? d.by : owners.join(', ');
+        const state = ok ? 'ok' : (live != null || d) ? 'edit' : 'bug';
+        const ind = code.replace(/\n+$/, '').split('\n').map((l) => (l ? '    ' + l : l)).join('\n');
+        return el('div', { class: 'pm-tf-spot ' + state + (meKey === part.key ? ' mine' : '') },
+          el('div', { class: 'pm-tf-head' },
+            el('span', {}, `${p.n}. ${p.cls}.${p.method}()`),
+            el('span', {}, (who ? '👤 ' + who + ' · ' : '') + t('pm_screen_' + state))),
+          el('pre', { class: 'pm-tf-code' }, ind));
+      }));
     }
 
     function fixesCode() {
@@ -764,7 +805,7 @@
         const known = new Set(Object.keys(r.likes).map(Number));
         for (let i = messages.length - 1; i >= 0; i--) if (!known.has(messages[i].id)) messages.splice(i, 1);
         room = r;
-        renderBoard(); renderProblems(); renderChat();
+        renderBoard(); renderProblems(); renderChat(); renderTeamFile();
       } catch (err) { if (err.code === 'attempt_locked') setLocked(true); }
     }
 

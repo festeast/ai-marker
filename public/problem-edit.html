@@ -348,7 +348,27 @@
       box.replaceChildren(pick, el('div', { class: 'pm-team-grid', style: 'margin-top:12px' },
         el('div', {}, list, el('div', { class: 'row', style: 'margin:12px 0 8px' }, el('button', { type: 'button', class: 'small', onclick: () => screen.run(ProblemKit.gameCode(g, fixes)) }, '▶ ' + t('pm_team_play')),
           el('span', { class: 'muted small' }, t('pm_team_game_hint'))), screen.node),
-        el('div', { class: 'pm-chat' }, el('b', {}, '💬 ' + t('pm_chat')), chat)));
+        el('div', { class: 'pm-chat' }, el('b', {}, '💬 ' + t('pm_chat')), chat)),
+        teamFile(g, r, members));
+    }
+
+    // Общий экран команды (можно вывести на проектор): весь файл игры и что пишет каждый.
+    function teamFile(g, r, members) {
+      const drafts = r.pyDrafts || {}, passed = r.pyFixes || {};
+      return el('div', { class: 'card', style: 'margin-top:12px' },
+        el('h2', { style: 'margin-top:0' }, '🖥 ' + t('pm_screen_title')),
+        el('p', { class: 'muted small' }, t('pm_screen_intro')),
+        el('div', { class: 'pm-team-file', style: 'max-height:none' }, ProblemKit.parts(g).map((part) => {
+          if (!part.key) return el('pre', { class: 'pm-tf-code' }, part.text);
+          const p = PG.problems[part.key];
+          const d = drafts[part.key], ok = passed[part.key];
+          const code = d ? d.code : ok ? ok.code : part.text;
+          const who = d ? d.by : members.filter((x) => keyOf(x.taskId) === part.key).map((x) => x.name).join(', ');
+          const state = ok ? 'ok' : d ? 'edit' : 'bug';
+          return el('div', { class: 'pm-tf-spot ' + state },
+            el('div', { class: 'pm-tf-head' }, el('span', {}, `${p.n}. ${p.cls}.${p.method}()`), el('span', {}, (who ? '👤 ' + who + ' · ' : '') + t('pm_screen_' + state))),
+            el('pre', { class: 'pm-tf-code' }, code.replace(/\n+$/, '').split('\n').map((l) => (l ? '    ' + l : l)).join('\n')));
+        })));
     }
 
     // ---------- проблемы ----------

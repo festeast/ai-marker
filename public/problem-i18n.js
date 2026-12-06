@@ -625,6 +625,58 @@ Object.assign(I18N.en, {
 Object.assign(I18N.ru, { pmt_py_hint: 'Этап 3: методы, написанные вручную на Python — сколько прошли тесты из начатых, и сколько было проверок.', pmt_py_code: 'Python, написано вручную' });
 Object.assign(I18N.kk, { pmt_py_hint: '3-кезең: Python-да қолмен жазылған әдістер — бастағандарының қаншасы тесттен өтті және қанша тексеру болды.', pmt_py_code: 'Python, қолмен жазылған' });
 Object.assign(I18N.en, { pmt_py_hint: 'Stage 3: methods typed by hand in Python — how many of those started passed their tests, and how many checks.', pmt_py_code: 'Python, typed by hand' });
+// Этап 3 (проще): у каждого своё место в общем файле игры.
+Object.assign(I18N.ru, {
+  pm_team_intro: 'Теперь команда собирает игру на Python. У каждого своё место в общем файле игры: ваш метод уже стоит там с ошибкой — исправьте его на Python по своему решению в блоках. Игра собрана, когда все 7 методов прошли тесты на Python. Команда, которая первой соберёт игру, получит +{n} баллов каждому.',
+  pm_py_title: 'Ваше место в файле игры',
+  pm_py_intro: 'Это ваш метод из общего файла игры — сейчас он с ошибкой. Исправьте его на Python (как в ваших блоках справа) и нажмите «Проверить метод». Первую строку def не меняйте. Tab — отступ.',
+  pm_py_where: 'Место в файле: класс {c}, метод {m}()',
+  pm_py_reset: 'Вернуть как было',
+  pm_py_reset_q: 'Вернуть метод, как он был (с ошибкой)? То, что вы написали, пропадёт.',
+  pm_py_err_header: 'Первая строка должна остаться такой: def {m}(…): — без отступа и с двоеточием в конце.',
+  pm_py_err_bad_indent: 'Первая строка def {m}(…): должна начинаться с начала строки, без пробелов. Строки внутри метода — с отступом 4 пробела.',
+  pm_py_err_empty: 'В методе {m} нет кода (только pass). Напишите, что он должен делать.',
+  pm_screen_title: 'Общий экран: файл игры команды',
+  pm_screen_live: 'обновляется сам',
+  pm_screen_intro: 'Здесь весь код вашей игры. Цветом выделены 7 мест команды: видно, кто что пишет. Зелёное — метод прошёл тесты, жёлтое — пишут сейчас, красное — пока с ошибкой.',
+  pm_screen_ok: '✓ прошёл тесты',
+  pm_screen_edit: '✎ пишет',
+  pm_screen_bug: '✗ пока с ошибкой',
+});
+Object.assign(I18N.kk, {
+  pm_team_intro: 'Енді команда ойынды Python-да жинайды. Ортақ ойын файлында әркімнің өз орны бар: сіздің әдісіңіз сонда қатесімен тұр — оны блоктардағы шешіміңіз бойынша Python-да түзетіңіз. Барлық 7 әдіс Python-да тесттен өткенде ойын жиналады. Ойынды бірінші жинаған команданың әр мүшесі +{n} ұпай алады.',
+  pm_py_title: 'Ойын файлындағы сіздің орныңыз',
+  pm_py_intro: 'Бұл — ортақ ойын файлындағы сіздің әдісіңіз, қазір қатесі бар. Оны Python-да түзетіңіз (оң жақтағы блоктарыңыздай) және «Әдісті тексеру» басыңыз. Бірінші def жолын өзгертпеңіз. Tab — шегініс.',
+  pm_py_where: 'Файлдағы орны: {c} класы, {m}() әдісі',
+  pm_py_reset: 'Бұрынғыдай қайтару',
+  pm_py_reset_q: 'Әдісті бұрынғыдай (қатесімен) қайтару керек пе? Жазғаныңыз жоғалады.',
+  pm_py_err_header: 'Бірінші жол осылай қалуы керек: def {m}(…): — шегініссіз және соңында қос нүкте.',
+  pm_py_err_bad_indent: 'def {m}(…): бірінші жолы бос орынсыз, жолдың басынан басталуы керек. Әдіс ішіндегі жолдар — 4 бос орын шегініспен.',
+  pm_py_err_empty: '{m} әдісінде код жоқ (тек pass). Ол не істеуі керек екенін жазыңыз.',
+  pm_screen_title: 'Ортақ экран: команданың ойын файлы',
+  pm_screen_live: 'өзі жаңарады',
+  pm_screen_intro: 'Мұнда ойыныңыздың бүкіл коды. Команданың 7 орны түспен белгіленген: кім не жазып жатқаны көрінеді. Жасыл — әдіс тесттен өтті, сары — қазір жазылып жатыр, қызыл — әзірге қатесімен.',
+  pm_screen_ok: '✓ тесттен өтті',
+  pm_screen_edit: '✎ жазып жатыр',
+  pm_screen_bug: '✗ әзірге қатесімен',
+});
+Object.assign(I18N.en, {
+  pm_team_intro: 'Now the team assembles the game in Python. Everyone has their own place in the team\'s game file: your method is already there with the bug — fix it in Python following your block solution. The game is assembled when all 7 methods pass their tests in Python. The first team to assemble its game gets +{n} points each.',
+  pm_py_title: 'Your place in the game file',
+  pm_py_intro: 'This is your method from the team\'s game file — it has the bug now. Fix it in Python (like your blocks on the right) and press "Check the method". Do not change the first def line. Tab = indent.',
+  pm_py_where: 'Place in the file: class {c}, method {m}()',
+  pm_py_reset: 'Start again',
+  pm_py_reset_q: 'Bring the method back as it was (with the bug)? What you typed will be lost.',
+  pm_py_err_header: 'The first line must stay like this: def {m}(…): — with no indent and a colon at the end.',
+  pm_py_err_bad_indent: 'The first line def {m}(…): must start at the beginning of the line, with no spaces. Lines inside the method are indented by 4 spaces.',
+  pm_py_err_empty: 'Method {m} has no code (only pass). Write what it must do.',
+  pm_screen_title: 'Team screen: your game file',
+  pm_screen_live: 'updates by itself',
+  pm_screen_intro: 'This is the whole code of your game. The team\'s 7 places are coloured, so you can see who is writing what. Green: the method passed its tests. Yellow: someone is writing it. Red: still has the bug.',
+  pm_screen_ok: '✓ passed the tests',
+  pm_screen_edit: '✎ writing',
+  pm_screen_bug: '✗ still has the bug',
+});
 for (const k of Object.keys(I18N.en)) if (/^(pm|pmx|pmb|pmt)_|^title_problem$|^hk_mode_problem|^err_(problem|swap|too_fast)/.test(k) && !I18N.tr[k]) I18N.tr[k] = I18N.en[k];
 
 const PM_TOPICS = ['class', 'enc', 'inherit', 'poly', 'static', 'loop'];

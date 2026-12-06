@@ -2896,6 +2896,9 @@ alter table public.classwork_solutions add column if not exists py_total int;
 alter table public.classwork_solutions add column if not exists py_checks int not null default 0;
 alter table public.classwork_solutions add column if not exists py_solved_at timestamptz;
 alter table public.classwork_students add column if not exists py_file text;
+-- Черновик метода на Python (то, что ученик сейчас пишет на своём месте) — для общего экрана команды.
+alter table public.classwork_solutions add column if not exists py_draft text;
+alter table public.classwork_solutions add column if not exists py_draft_at timestamptz;
 
 create table if not exists public.problem_messages (
   id bigint generated always as identity primary key,
@@ -3007,6 +3010,21 @@ language sql stable security definer set search_path = public as $$
 $$;
 revoke execute on function public._pm_pyfixes(bigint, text) from public, anon, authenticated;
 
+-- Общий экран команды: что сейчас написано на месте каждого метода (черновик того, кому выпала
+-- проблема; если его нет — самый свежий черновик участника комнаты).
+create or replace function public._pm_pydrafts(p_id bigint, p_room text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_object_agg(key, jsonb_build_object('code', code, 'by', name, 'id', sid, 'at', at)), '{}'::jsonb) from (
+    select distinct on (t.id) t.game->>'key' as key, r.py_draft as code, st.name, st.id as sid, r.py_draft_at as at
+    from classwork_tasks t
+    join classwork_solutions r on r.task_id = t.id and r.py_draft is not null
+    join classwork_students st on st.id = r.student_id and _pm_room(st.problem_task_id) = p_room
+    where t.classwork_id = p_id and t.game->>'game' = p_room
+    order by t.id, (st.problem_task_id = t.id) desc, r.py_draft_at desc
+  ) z
+$$;
+revoke execute on function public._pm_pydrafts(bigint, text) from public, anon, authenticated;
+
 create or replace function public._pm_student(p_token uuid) returns public.classwork_students
 language plpgsql security definer set search_path = public as $$
 declare
@@ -3046,7 +3064,8 @@ begin
       from classwork_tasks t where t.classwork_id = c.id and t.game->>'game' = my_room), '[]'::jsonb) end,
     'solutions', coalesce((select jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
         'code', r.code, 'blocks', r.blocks, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at, 'checks', r.checks,
-        'pyCode', r.py_code, 'pyPassed', r.py_passed, 'pyTotal', r.py_total, 'pySolvedAt', r.py_solved_at, 'pyChecks', r.py_checks)))
+        'pyCode', r.py_code, 'pyPassed', r.py_passed, 'pyTotal', r.py_total, 'pySolvedAt', r.py_solved_at, 'pyChecks', r.py_checks,
+        'pyDraft', r.py_draft)))
       from classwork_solutions r where r.student_id = s.id), '{}'::jsonb),
     'pyFile', s.py_file,
     -- Обмен проблемами (этап 2): одноклассники с выпавшей и ещё не решённой проблемой.
@@ -3173,6 +3192,7 @@ begin
       where st.classwork_id = s.classwork_id and t.game->>'game' = my_room),
     'fixes', _pm_fixes(s.classwork_id, my_room),
     'pyFixes', _pm_pyfixes(s.classwork_id, my_room),
+    'pyDrafts', _pm_pydrafts(s.classwork_id, my_room),
     'board', _pm_board(s.classwork_id),
     'messages', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', m.id, 'name', st.name, 'mine', m.student_id = s.id,
         'text', m.text, 'key', t.game->>'key', 'blocks', m.blocks, 'at', m.created_at,
@@ -3201,6 +3221,26 @@ begin
   if s.locked_at is not null then raise exception 'attempt_locked'; end if;
   if not _pm_solved(s) then raise exception 'problem_not_solved'; end if;
   update classwork_students set py_file = left(coalesce(p_file, ''), 100000) where id = s.id;
+end $$;
+
+-- Этап 3: черновик своего метода на Python (сохраняется, пока ученик печатает; виден команде).
+create or replace function public.problem_py_draft(p_token uuid, p_task_id bigint, p_code text) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  c classworks;
+  t classwork_tasks;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  if not c.is_open then raise exception 'classwork_closed'; end if;
+  if s.locked_at is not null then raise exception 'attempt_locked'; end if;
+  if not _pm_solved(s) then raise exception 'problem_not_solved'; end if;
+  select * into t from classwork_tasks where id = p_task_id and classwork_id = s.classwork_id
+    and game->>'game' = _pm_room(s.problem_task_id);
+  if not found then raise exception 'problem_not_yours'; end if;
+  insert into classwork_solutions (student_id, task_id, code, py_draft, py_draft_at)
+  values (s.id, t.id, '', left(coalesce(p_code, ''), 20000), now())
+  on conflict (student_id, task_id) do update set py_draft = excluded.py_draft, py_draft_at = excluded.py_draft_at;
 end $$;
 
 -- Этап 3: проверка метода, написанного на Python. p_code — метод, который браузер нашёл в файле
@@ -3332,7 +3372,7 @@ create or replace function public.problem_teacher_room(p_id bigint, p_room text)
 language plpgsql stable security definer set search_path = public as $$
 declare c classworks := _own_classwork(p_id);
 begin
-  return jsonb_build_object('fixes', _pm_fixes(c.id, p_room), 'pyFixes', _pm_pyfixes(c.id, p_room),
+  return jsonb_build_object('fixes', _pm_fixes(c.id, p_room), 'pyFixes', _pm_pyfixes(c.id, p_room), 'pyDrafts', _pm_pydrafts(c.id, p_room),
     'messages', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', m.id, 'name', st.name, 'text', m.text,
         'key', t.game->>'key', 'blocks', m.blocks, 'at', m.created_at,
         'likes', (select count(*) from problem_likes l where l.message_id = m.id))) order by m.id), '[]'::jsonb)

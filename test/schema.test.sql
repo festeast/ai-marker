@@ -1203,6 +1203,9 @@ select pg_temp.check((select x->>'code' from jsonb_each(:'rm2'::jsonb->'pyFixes'
 select pg_temp.check((select (x->>'solved')::int from jsonb_array_elements(:'rm2'::jsonb->'board') x where x->>'room' = :'rm2'::jsonb->>'room') = 1, 'в таблице игр на Python 1 из 7');
 select pg_temp.check((problem_attempt(:'p1')->'solutions'->(:t2)::text->>'pyChecks')::int = 3, 'считаются проверки Python');
 select pg_temp.expect_error(format('select problem_py_check(%L, %s, %L, %L)', :'p1', :t1, 'x', '[]'), 'problem_not_yours');
+select problem_py_draft(:'p1', :t2, E'def a(self):\n    return 1');
+select pg_temp.check((select x->>'code' from jsonb_each(problem_room(:'p1')->'pyDrafts') e(k, x)) = E'def a(self):\n    return 1', 'черновик виден на общем экране');
+select pg_temp.expect_error(format('select problem_py_draft(%L, %s, %L)', :'p2', :t2, 'x'), 'problem_not_solved');
 -- учитель
 set role authenticated;
 set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';

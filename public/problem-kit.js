@@ -115,6 +115,54 @@ const ProblemKit = (() => {
     return { code: body.join('\n') + '\n' };
   }
 
+  // Файл игры по частям: обычный код и места методов-проблем (как в game.logic, с ошибкой).
+  // [{ text }, { key, text }] — text метода без отступа класса.
+  function parts(game) {
+    const lines = game.logic.replace(/^\n+/, '').split('\n');
+    const spots = [];
+    for (const key of game.problems) {
+      const p = PROBLEM_GAMES.problems[key];
+      const start = lines.findIndex((l) => new RegExp('^class\\s+' + p.cls + '\\b').test(l));
+      if (start < 0) continue;
+      let i = start + 1;
+      while (i < lines.length && (blank(lines[i]) || indentOf(lines[i]) > 0)) {
+        if (new RegExp('^    def\\s+' + p.method + '\\s*\\(').test(lines[i])) break;
+        i++;
+      }
+      if (i >= lines.length || indentOf(lines[i]) === 0) continue;
+      let stop = i + 1;
+      while (stop < lines.length && (blank(lines[stop]) || indentOf(lines[stop]) > 4)) stop++;
+      while (stop > i + 1 && !lines[stop - 1].trim()) stop--;
+      spots.push({ key, from: i, to: stop });
+    }
+    spots.sort((x, y) => x.from - y.from);
+    const out = [];
+    let at = 0;
+    for (const sp of spots) {
+      const plain = lines.slice(at, sp.from).join('\n').replace(/^\n+|\n+$/g, '');
+      if (plain) out.push({ text: plain });
+      out.push({ key: sp.key, text: lines.slice(sp.from, sp.to).map((l) => l.slice(4)).join('\n') + '\n' });
+      at = sp.to;
+    }
+    const tail = lines.slice(at).join('\n').replace(/^\n+|\n+$/g, '');
+    if (tail) out.push({ text: tail });
+    return out;
+  }
+  // Метод проблемы, как он стоит в игре (с ошибкой) — с него ученик начинает.
+  function buggyMethod(game, key) {
+    const part = parts(game).find((x) => x.key === key);
+    return part ? part.text : '';
+  }
+  // Проверить, что ученик не сломал заголовок метода: первая строка — def method(...):
+  function checkHeader(code, p) {
+    const first = String(code || '').replace(/^\s*\n/, '').split('\n')[0] || '';
+    if (/^\s/.test(first)) return 'bad_indent';
+    if (!new RegExp('^def\\s+' + p.method + '\\s*\\(.*\\)\\s*:').test(first)) return 'header';
+    const body = String(code).split('\n').slice(1).filter((l) => l.trim() && !/^\s*#/.test(l));
+    if (!body.length || body.every((l) => /^\s*pass\s*(#.*)?$/.test(l))) return 'empty';
+    return '';
+  }
+
   // Логика игры, где все 7 методов-проблем пустые (pass). Ученик сам ищет нужный класс и метод.
   function skeleton(game) {
     let lines = game.logic.split('\n');
@@ -193,5 +241,5 @@ const ProblemKit = (() => {
     return box;
   }
 
-  return { gameCode, check, resultsView, explain, fixCode, skeleton, extractMethod, fileFixes, codeEditor };
+  return { gameCode, check, resultsView, explain, fixCode, skeleton, extractMethod, fileFixes, codeEditor, parts, buggyMethod, checkHeader };
 })();

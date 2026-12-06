@@ -184,7 +184,7 @@
       document.getElementById('board').replaceChildren(el('div', { class: 'pm-board' }, ov.board.map((b) => el('div', { class: 'pm-board-row' },
         el('span', {}, (b.place === 1 ? '🏆 ' : b.place ? '🏁 ' : '') + gameTitle(b.room)),
         el('span', { class: 'bar' }, el('span', { style: `width:${Math.round((100 * b.solved) / b.total)}%` })),
-        el('span', { class: 'muted small' }, `${b.solved}/${b.total} · ${t('cw_students')}: ${b.members}` +
+        el('span', { class: 'muted small' }, t('pm_py_board').replace('{s}', b.solved).replace('{t}', b.total).replace('{b}', b.blocks || 0) + ` · ${t('cw_students')}: ${b.members}` +
           (b.place ? ` · ${t('pm_place').replace('{n}', b.place)} · ${fmtTime(b.finishedAt)}` : ''))))));
     }
 
@@ -214,6 +214,7 @@
           el('td', { class: 'center' }, sol && sol.total ? `${sol.passed}/${sol.total}` : '—',
             sol && sol.checks ? el('div', { class: 'muted small' }, t('pmt_checks').replace('{n}', sol.checks)) : null,
             others ? el('div', { class: 'muted small' }, `+${others} ${t('pmt_solved_by_team')}`) : null,
+            pyLine(st),
             sol ? el('button', { type: 'button', class: 'secondary small', onclick: () => showSolution(st, st.taskId) }, t('pmt_view')) : null),
           el('td', { class: 'center' }, `💬 ${st.messages} · ❤ ${st.likes}`),
           el('td', { class: 'center' }, winner && st.room === winner.room ? '+' + ov.bonus : '—'),
@@ -234,25 +235,36 @@
         el('tbody', {}, rows))));
     }
 
+    // Этап 3: сколько методов ученик написал на Python и прошли ли они тесты.
+    function pyLine(st) {
+      const list = Object.values(st.solutions).filter((x) => x.pyChecks);
+      if (!list.length) return null;
+      const ok = list.filter((x) => x.pySolvedAt).length;
+      return el('div', { class: 'small', title: t('pmt_py_hint') }, `🐍 ${ok}/${list.length}`,
+        el('span', { class: 'muted' }, ' · ' + t('pmt_checks').replace('{n}', list.reduce((a, x) => a + (x.pyChecks || 0), 0))));
+    }
+
     async function showSolution(st, taskId) {
       try {
         const s = await rpc('problem_solution', { p_student_id: st.id, p_task_id: taskId });
         if (!s) return;
-        viewBlocks(`${st.name}: ${keyTitle(keyOf(taskId))}`, keyOf(taskId), s.blocks, s.code);
+        viewBlocks(`${st.name}: ${keyTitle(keyOf(taskId))}`, keyOf(taskId), s.blocks, s.code,
+          s.pyCode ? `${t('pmt_py_code')}${s.pySolvedAt ? ' ✓' : ` (${s.pyPassed || 0}/${s.pyTotal || '?'})`}:\n${s.pyCode}` : '');
       } catch (err) { showPageError(err); }
     }
 
-    async function viewBlocks(title, key, blocks, code) {
+    async function viewBlocks(title, key, blocks, code, py) {
       const dlg = document.getElementById('view-dialog');
       document.getElementById('vd-title').textContent = title;
       const host = document.getElementById('vd-blocks');
       host.replaceChildren();
-      document.getElementById('vd-code').textContent = code || '';
+      const pyText = py ? '\n\n# ———————————————\n# ' + py.replace(/\n/, '\n') : '';
+      document.getElementById('vd-code').textContent = (code || '') + pyText;
       dlg.showModal();
       try {
         await ProblemBlocks.load();
         const v = ProblemBlocks.mount(host, PG.problems[key], { state: blocks, readOnly: true });
-        if (!code) document.getElementById('vd-code').textContent = v.code();
+        if (!code) document.getElementById('vd-code').textContent = v.code() + pyText;
         const close = () => { v.dispose(); dlg.removeEventListener('close', close); };
         dlg.addEventListener('close', close);
       } catch (err) { host.replaceChildren(el('p', { class: 'error' }, err.message)); }
@@ -314,14 +326,16 @@
       const members = ov.students.filter((s) => s.room === roomShown);
       const list = el('div', {}, g.problems.map((key) => {
         const f = r.fixes[key];
+        const py = (r.pyFixes || {})[key];
         const who = members.filter((s) => keyOf(s.taskId) === key).map((s) => s.name);
-        return el('div', { class: 'pm-prow' + (f ? ' ok' : '') }, el('span', { class: 'pm-pstate' }, f ? '✓' : '✗'),
+        return el('div', { class: 'pm-prow' + (py ? ' ok' : '') }, el('span', { class: 'pm-pstate' }, py ? '✓' : f ? '◐' : '✗'),
           el('span', {}, el('b', {}, `${PG.problems[key].n}. ${tr(PG.problems[key].title)}`), el('br'),
-            el('span', { class: 'muted small' }, (who.length ? t('pm_assigned').replace('{n}', who.join(', ')) : t('pm_nobody')) + (f ? ' · ' + t('pm_fixed_by').replace('{n}', f.by) : ''))));
+            el('span', { class: 'muted small' }, (who.length ? t('pm_assigned').replace('{n}', who.join(', ')) : t('pm_nobody')) +
+              (f ? ' · 🧩 ' + t('pm_fixed_by').replace('{n}', f.by) : '') + (py ? ' · 🐍 ' + t('pm_py_written').replace('{n}', py.by) : ''))));
       }));
       const screen = GameKit.stage({});
       const fixes = {};
-      for (const [k, v] of Object.entries(r.fixes)) fixes[k] = v.code;
+      for (const [k, v] of Object.entries(r.pyFixes || {})) fixes[k] = v.code;
       const chat = el('div', { class: 'pm-chat-list' }, r.messages.length ? r.messages.map((m) => el('div', { class: 'pm-msg' },
         el('div', { class: 'row spread' }, el('span', { class: 'muted small' }, `${m.name} · ${fmtTime(m.at)} · ❤ ${m.likes}`),
           el('button', { type: 'button', class: 'danger small', onclick: async () => {

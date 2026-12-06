@@ -1175,7 +1175,7 @@ select pg_temp.check((:'ck'::jsonb->>'solved')::boolean, 'проблема ре�
 select pg_temp.check(problem_attempt(:'p1')->>'stage' = '3', 'этап 3');
 select problem_room(:'p1') as rm \gset
 select pg_temp.check(:'rm'::jsonb->'fixes' ? (select t->>'key' from jsonb_array_elements(problem_attempt(:'p1')->'tasks') t where (t->>'id')::bigint = :t2), 'решение попало в сборку игры');
-select pg_temp.check((select (x->>'solved')::int from jsonb_array_elements(:'rm'::jsonb->'board') x where x->>'room' = :'rm'::jsonb->>'room') = 1, 'в таблице игр 1 из 7');
+select pg_temp.check((select (x->>'blocks')::int = 1 and (x->>'solved')::int = 0 from jsonb_array_elements(:'rm'::jsonb->'board') x where x->>'room' = :'rm'::jsonb->>'room'), 'в таблице игр: блоками 1, на Python 0');
 select pg_temp.expect_error(format('select problem_swap_request(%L, %s)', :'p1', (problem_attempt(:'p3')->>'me')::bigint), 'swap_not_allowed');
 -- чат и лайки
 select problem_post(:'p1', 'Вот моё решение', :t2) as m1 \gset
@@ -1188,6 +1188,21 @@ select pg_temp.check(jsonb_array_length(problem_room(:'p1', :m1)->'messages') = 
 select (t->>'id')::bigint as t_other from jsonb_array_elements(problem_attempt(:'p1')->'tasks') t where (t->>'id')::bigint <> :t2 limit 1 \gset
 select problem_save(:'p1', :t_other, 'x', null);
 select pg_temp.check((select count(*) from jsonb_array_elements(problem_attempt(:'p1')->'tasks') x where x->'tests' <> 'null'::jsonb) = 7, 'на этапе 3 открыты тесты всей игры');
+-- этап 3: метод вручную на Python
+select problem_py_save(:'p1', 'class Player: pass');
+select pg_temp.check(problem_attempt(:'p1')->>'pyFile' = 'class Player: pass', 'файл Python сохранён');
+select pg_temp.expect_error(format('select problem_py_save(%L, %L)', :'p2', 'x'), 'problem_not_solved');
+select jsonb_agg(jsonb_build_object('output', x->>'output')) as good, jsonb_agg(jsonb_build_object('output', 'нет')) as bad
+  from jsonb_array_elements(problem_attempt(:'p1')->'tasks') t, jsonb_array_elements(t->'tests') x where (t->>'id')::bigint = :t2 \gset
+select pg_temp.check(not (problem_py_check(:'p1', :t2, 'def a(self): pass', :'bad')->>'solved')::boolean, 'Python: неверный вывод не засчитан');
+select pg_temp.check(not (problem_room(:'p1')->'pyFixes' ? (select t->>'key' from jsonb_array_elements(problem_attempt(:'p1')->'tasks') t where (t->>'id')::bigint = :t2)), 'нерешённый Python не попал в игру');
+select pg_temp.check((problem_py_check(:'p1', :t2, 'def good(self): pass', :'good')->>'solved')::boolean, 'Python: метод решён');
+select problem_py_check(:'p1', :t2, 'def worse(self): pass', :'bad');
+select problem_room(:'p1') as rm2 \gset
+select pg_temp.check((select x->>'code' from jsonb_each(:'rm2'::jsonb->'pyFixes') e(k, x)) = 'def good(self): pass', 'в игре остаётся код, прошедший тесты');
+select pg_temp.check((select (x->>'solved')::int from jsonb_array_elements(:'rm2'::jsonb->'board') x where x->>'room' = :'rm2'::jsonb->>'room') = 1, 'в таблице игр на Python 1 из 7');
+select pg_temp.check((problem_attempt(:'p1')->'solutions'->(:t2)::text->>'pyChecks')::int = 3, 'считаются проверки Python');
+select pg_temp.expect_error(format('select problem_py_check(%L, %s, %L, %L)', :'p1', :t1, 'x', '[]'), 'problem_not_yours');
 -- учитель
 set role authenticated;
 set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';

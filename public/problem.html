@@ -178,6 +178,7 @@
       document.getElementById('brief-text').textContent = data.brief || '';
       const box = document.getElementById('stage');
       if (editor) { editor.dispose(); editor = null; }
+      if (pyView) { pyView.dispose(); pyView = null; }
       shownStage = data.stage;
       if (data.stage === 1) box.replaceChildren(stage1());
       else if (data.stage === 2) box.replaceChildren(stage2());
@@ -543,13 +544,115 @@
         el('p', { class: 'muted small' }, t('pm_team_game_hint')), screen.node);
       const chat = chatCard();
       const editBox = el('div', { id: 'pm-edit' });
-      wrap.append(head, el('div', { class: 'pm-team-grid' }, el('div', {}, list, gameCard), chat), editBox);
+      wrap.append(head, pyCard(g), el('div', { class: 'pm-team-grid' }, el('div', {}, list, gameCard), chat), editBox);
       setTimeout(() => loadRoom(true), 0);
       return wrap;
     }
+    // Этап 3: файл игры с пустыми методами — ученик сам находит класс и пишет метод на Python.
+    let pyView = null;
+    function pyCard(g) {
+      const skel = ProblemKit.skeleton(g);
+      let file = data.pyFile || '';
+      try { const d = localStorage.getItem(storeKey + ':py'); if (d) file = d; } catch {}
+      if (!file.trim()) file = skel;
+      const area = ProblemKit.codeEditor(el('textarea', { class: 'code-input pm-py-file', rows: 30 }));
+      area.value = file;
+      const saveState = el('span', { class: 'muted small' });
+      let saveTimer = null;
+      const save = async () => {
+        clearTimeout(saveTimer); saveTimer = null;
+        try { await rpc('problem_py_save', { p_token: token, p_file: area.value }, 15000); saveState.textContent = t('cw_saved'); }
+        catch (err) { saveState.textContent = t('cw_save_failed'); if (err.code === 'attempt_locked') setLocked(true); }
+      };
+      area.addEventListener('input', () => {
+        saveState.textContent = t('cw_saving');
+        try { localStorage.setItem(storeKey + ':py', area.value); } catch {}
+        clearTimeout(saveTimer); saveTimer = setTimeout(save, 2500);
+      });
+      const pyStatus = (tk) => {
+        const sol = data.solutions[tk.id] || {};
+        return sol.pySolvedAt ? ' ✓' : sol.pyChecks ? ` (${sol.pyPassed || 0}/${sol.pyTotal || '?'})` : '';
+      };
+      const tasks = g.problems.map((key) => data.tasks.find((x) => x.key === key)).filter(Boolean);
+      const pick = el('select', { style: 'margin:0;max-width:340px' });
+      const fillPick = () => {
+        const v = pick.value || String(data.taskId);
+        pick.replaceChildren(...tasks.map((tk) => el('option', { value: tk.id }, `${PG.problems[tk.key].n}. ${tr(PG.problems[tk.key].title)}${pyStatus(tk)}`)));
+        pick.value = v;
+      };
+      fillPick();
+      const side = el('div', { class: 'pm-py-side' });
+      const results = el('div', { class: 'pm-results' });
+      const status = el('span', { class: 'muted small' });
+      const screen = GameKit.stage({});
+      const gameBox = el('div', { hidden: true, style: 'margin-top:10px' }, screen.node);
+      const showSide = async () => {
+        if (pyView) { pyView.dispose(); pyView = null; }
+        const tk = tasks.find((x) => String(x.id) === pick.value);
+        if (!tk) return;
+        const p = PG.problems[tk.key];
+        const blocks = (data.solutions[tk.id] || {}).blocks;
+        const host = el('div', { class: 'pm-blockly pm-py-blocks' });
+        side.replaceChildren(
+          el('b', {}, '🎯 ' + t('pm_py_goal')), el('p', { class: 'small' }, tr(p.goal)),
+          el('b', {}, '🧩 ' + t('pm_py_blocks')),
+          blocks ? host : el('p', { class: 'muted small' }, t('pm_py_noblocks')));
+        results.replaceChildren();
+        if (blocks) {
+          try { await ProblemBlocks.load(); pyView = ProblemBlocks.mount(host, p, { state: blocks, readOnly: true }); } catch {}
+        }
+      };
+      pick.addEventListener('change', showSide);
+      setTimeout(showSide, 0);
+      const checkBtn = el('button', { type: 'button' }, '✔ ' + t('pm_py_check'));
+      checkBtn.addEventListener('click', async () => {
+        const tk = tasks.find((x) => String(x.id) === pick.value);
+        if (!tk) return;
+        const p = PG.problems[tk.key];
+        results.replaceChildren();
+        if (saveTimer) save();
+        const found = ProblemKit.extractMethod(area.value, p.cls, p.method);
+        if (found.error) {
+          results.replaceChildren(el('p', { class: 'pm-why' }, '🤔 ', t('pm_py_err_' + found.error)
+            .replace(/\{c\}/g, p.cls).replace(/\{m\}/g, p.method).replace(/\{w\}/g, found.where || '')));
+          return;
+        }
+        checkBtn.disabled = true;
+        try {
+          const res = await ProblemKit.check(tk, p, found.code, (k) => { status.textContent = t(k); });
+          status.textContent = t('cw_checking');
+          const chk = await rpc('problem_py_check', {
+            p_token: token, p_task_id: tk.id, p_code: found.code,
+            p_results: res.map((r) => ({ output: (r.output || '').slice(0, 20000), error: (r.error || '').slice(0, 2000), timeout: !!r.timeout })),
+          }, 20000);
+          status.textContent = '';
+          const sol = data.solutions[tk.id] || (data.solutions[tk.id] = {});
+          Object.assign(sol, { pyPassed: chk.passed, pyTotal: chk.total, pyChecks: (sol.pyChecks || 0) + 1 });
+          if (chk.solved && !sol.pySolvedAt) sol.pySolvedAt = new Date().toISOString();
+          results.replaceChildren(ProblemKit.resultsView(p, tk, res, chk));
+          fillPick();
+          if (chk.solved) { showToast('🐍 ' + t('pm_py_done')); loadRoom(true); }
+        } catch (err) {
+          status.textContent = err.message;
+          if (err.code === 'attempt_locked') setLocked(true);
+        } finally { checkBtn.disabled = false; }
+      });
+      return el('div', { class: 'card pm-py' },
+        el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, '🐍 ' + t('pm_py_title')), saveState),
+        el('p', { class: 'muted' }, t('pm_py_intro')),
+        el('div', { class: 'row' }, el('label', { class: 'row', style: 'margin:0' }, el('span', {}, t('pm_py_pick')), pick), checkBtn,
+          el('button', { type: 'button', class: 'secondary small', onclick: () => { gameBox.hidden = false; screen.run(ProblemKit.gameCode(g, ProblemKit.fileFixes(g, area.value))); } }, '▶ ' + t('pm_py_play')),
+          el('button', { type: 'button', class: 'secondary small', onclick: async () => {
+            if (!(await ask(t('pm_py_reset_q')))) return;
+            area.value = skel; area.dispatchEvent(new Event('input'));
+          } }, '↺ ' + t('pm_py_reset')), status),
+        el('div', { class: 'pm-py-grid' }, area, side),
+        results, gameBox);
+    }
+
     function fixesCode() {
       const out = {};
-      for (const [k, v] of Object.entries((room && room.fixes) || {})) out[k] = v.code;
+      for (const [k, v] of Object.entries((room && room.pyFixes) || {})) out[k] = v.code;
       return out;
     }
 
@@ -561,7 +664,8 @@
         return el('div', { class: 'pm-board-row' + (b.room === data.room ? ' mine' : '') },
           el('span', {}, (b.place === 1 ? '🏆 ' : b.place ? '🏁 ' : '') + tr(g.title)),
           el('span', { class: 'bar' }, el('span', { style: `width:${Math.round((100 * b.solved) / b.total)}%` })),
-          el('span', { class: 'muted small' }, `${b.solved}/${b.total}` + (b.place ? ' · ' + t('pm_place').replace('{n}', b.place) : '')));
+          el('span', { class: 'muted small' }, t('pm_py_board').replace('{s}', b.solved).replace('{t}', b.total).replace('{b}', b.blocks || 0) +
+            (b.place ? ' · ' + t('pm_place').replace('{n}', b.place) : '')));
       })));
     }
 
@@ -573,13 +677,15 @@
         const p = PG.problems[key];
         const tk = data.tasks.find((x) => x.key === key);
         const fix = room.fixes[key];
+        const py = (room.pyFixes || {})[key];
         const who = room.members.filter((m) => m.key === key).map((m) => m.name);
         const mineSolved = tk && data.solutions[tk.id] && data.solutions[tk.id].solvedAt;
-        return el('div', { class: 'pm-prow' + (fix ? ' ok' : '') },
-          el('span', { class: 'pm-pstate' }, fix ? '✓' : '✗'),
+        return el('div', { class: 'pm-prow' + (py ? ' ok' : '') },
+          el('span', { class: 'pm-pstate' }, py ? '✓' : fix ? '◐' : '✗'),
           el('span', {}, el('b', {}, `${p.n}. ${tr(p.title)}`), el('br'),
             el('span', { class: 'muted small' }, (who.length ? t('pm_assigned').replace('{n}', who.join(', ')) : t('pm_nobody')) +
-              (fix ? ' · ' + t('pm_fixed_by').replace('{n}', fix.by) : ''))),
+              (fix ? ' · 🧩 ' + t('pm_fixed_by').replace('{n}', fix.by) : '') +
+              (py ? ' · 🐍 ' + t('pm_py_written').replace('{n}', py.by) : ''))),
           tk && !mineSolved ? el('button', { type: 'button', class: 'secondary small', onclick: () => openHelp(tk) }, t(fix ? 'pm_try_too' : 'pm_help')) : null);
       }));
     }

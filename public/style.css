@@ -493,3 +493,9 @@ button.pm-method { background: #eef2ff; color: #1e3a8a; border: 1px solid #c7d2f
 button.pm-method.wrong { background: #fee2e2; color: #991b1b; border-color: #fecaca; text-decoration: line-through; }
 .pm-hunt-msg { margin: 0; }
 @media (max-width: 800px) { .pm-tour-head, .pm-tour-row { grid-template-columns: 1fr; } }
+/* Решение проблемы, этап 3: игра на Python */
+.pm-py-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 12px; margin-top: 10px; }
+textarea.pm-py-file { width: 100%; min-height: 560px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.45; tab-size: 4; white-space: pre; }
+.pm-py-side { min-width: 0; }
+.pm-py-side .pm-py-blocks { height: 320px; }
+@media (max-width: 800px) { .pm-py-grid { grid-template-columns: 1fr; } }

@@ -723,6 +723,12 @@
       try {
         const cw = await rpc('classwork_by_code', { p_code: code }, 20000);
         if (cw.mode !== 'problem') { location.replace('classwork.html?code=' + encodeURIComponent(code)); return; }
+        // Учитель выбрал язык урока: переключаем страницу на него (один раз, через перезагрузку).
+        if (cw.lang && cw.lang !== LANG && I18N[cw.lang]) {
+          let saved = false;
+          try { localStorage.setItem('lang', cw.lang); saved = localStorage.getItem('lang') === cw.lang; } catch {}
+          if (saved) { location.reload(); return; }
+        }
         showError(null);
         document.getElementById('title').textContent = cw.title;
         document.title = cw.title + ' — AI Marker';

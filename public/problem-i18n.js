@@ -531,6 +531,21 @@ Object.assign(I18N.en, {
   pm_blocks_intro: 'This is the method {m} in blocks — it has a bug now. Fix it: drag blocks from the menu on the left, drop extra ones in the bin. There is no Python code here: think in blocks.',
 });
 
+Object.assign(I18N.ru, {
+  pmt_lang: 'Язык урока для учеников',
+  pmt_lang_any: 'каждый ученик выбирает сам',
+  pmt_lang_hint: 'Страница ученика сразу откроется на этом языке: задания, блоки, тесты и подсказки. Ваша страница остаётся на вашем языке.',
+});
+Object.assign(I18N.kk, {
+  pmt_lang: 'Оқушыларға арналған сабақ тілі',
+  pmt_lang_any: 'әр оқушы өзі таңдайды',
+  pmt_lang_hint: 'Оқушы беті бірден осы тілде ашылады: тапсырмалар, блоктар, тесттер және кеңестер. Сіздің бетіңіз өз тіліңізде қалады.',
+});
+Object.assign(I18N.en, {
+  pmt_lang: 'Lesson language for students',
+  pmt_lang_any: 'each student chooses',
+  pmt_lang_hint: 'The student page opens in this language straight away: tasks, blocks, tests and hints. Your own page stays in your language.',
+});
 for (const k of Object.keys(I18N.en)) if (/^(pm|pmx|pmb|pmt)_|^title_problem$|^hk_mode_problem|^err_(problem|swap|too_fast)/.test(k) && !I18N.tr[k]) I18N.tr[k] = I18N.en[k];
 
 const PM_TOPICS = ['class', 'enc', 'inherit', 'poly', 'static', 'loop'];

@@ -827,6 +827,7 @@
 
     requireLogin().then(async () => {
       cw = await rpc('get_classwork', { p_id: id });
+      if (cw.mode === 'problem') { location.replace('problem-edit.html?id=' + id + location.hash); return; }
       tasks = cw.tasks;
       document.getElementById('title').value = cw.title;
       document.getElementById('class').value = cw.className || '';

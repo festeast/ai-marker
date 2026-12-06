@@ -795,6 +795,7 @@
     (async function start() {
       try {
         const cw = await rpc('classwork_by_code', { p_code: code }, 20000);
+        if (cw.mode === 'problem') { location.replace('problem.html?code=' + encodeURIComponent(code)); return; }
         showError(null);
         document.getElementById('title').textContent = cw.title;
         if (cw.mode === 'hackathon') document.querySelector('#join-form p').textContent = t('hk_join_hint');

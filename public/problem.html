@@ -1,0 +1,673 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="title_problem">Решение проблемы — AI Marker</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="icon" href="favicon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script>
+  <script src="config.js"></script><script src="i18n.js"></script><script src="problem-i18n.js"></script><script src="app.js"></script>
+  <script src="game-sprites.js"></script><script src="game-runtime.js"></script>
+  <script src="problem-games.js"></script><script src="problem-blocks.js"></script><script src="problem-kit.js"></script>
+</head>
+<body>
+  <header><div class="wrap"><a class="brand" href="index.html" data-i18n="app_name"></a><span class="row"><span class="muted" id="who"></span></span></div></header>
+  <main class="wrap pm-main">
+    <h1 id="title"></h1>
+    <div class="card narrow" id="join" hidden>
+      <form id="join-form">
+        <p class="muted" data-i18n="pm_join_hint"></p>
+        <label for="name" data-i18n="your_name"></label>
+        <input type="text" id="name" autocomplete="name" maxlength="100" required>
+        <button type="submit" data-i18n="start"></button>
+      </form>
+    </div>
+    <div class="notice" id="closed" hidden data-i18n="cw_closed_msg"></div>
+    <div class="notice cw-watch-note" id="watch-note" hidden></div>
+    <div class="card cw-locked" id="locked" hidden>
+      <h2>🔒 <span data-i18n="cww_locked_title"></span></h2>
+      <p data-i18n="cww_locked_text"></p>
+    </div>
+    <ol class="pm-steps" id="steps" hidden></ol>
+    <div class="card cw-brief" id="brief" hidden>
+      <h2 style="margin:0 0 8px">🎯 <span data-i18n="hk_brief_title"></span></h2>
+      <div class="sheet-text" id="brief-text"></div>
+    </div>
+    <div id="stage"></div>
+    <div class="error" id="err"></div>
+  </main>
+  <div class="strict-toast" id="toast" role="alert" hidden></div>
+  <dialog id="ask-dialog" class="confirm-dialog">
+    <form method="dialog">
+      <p id="ask-text"></p>
+      <input type="text" id="ask-input" hidden>
+      <div class="row spread" style="margin-top:12px">
+        <button type="button" class="secondary" id="ask-cancel" data-i18n="cancel"></button>
+        <button type="submit" id="ask-ok" data-i18n="confirm_yes"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="view-dialog" class="confirm-dialog wide-dialog">
+    <div class="row spread"><h3 id="vd-title" style="margin:0"></h3><button type="button" class="secondary small" id="vd-close" data-i18n="close"></button></div>
+    <div class="pm-blockly pm-blockly-view" id="vd-blocks"></div>
+    <details style="margin-top:8px"><summary class="muted" data-i18n="pm_show_python"></summary><pre class="code-view" id="vd-code"></pre></details>
+  </dialog>
+  <script>
+    const code = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase();
+    const storeKey = 'pm:' + code;
+    let token = null;
+    try { token = localStorage.getItem(storeKey); } catch {}
+    let data = null;          // problem_attempt
+    let room = null;          // problem_room (этап 3)
+    let editor = null;        // открытый редактор блоков { taskId, view, ... }
+    let shownStage = 0;
+    let lastMsg = 0;
+    const messages = [];
+    const PG = PROBLEM_GAMES;
+    const showError = (err) => { document.getElementById('err').textContent = err ? err.message : ''; };
+    const taskOf = (id) => data.tasks.find((x) => x.id === id);
+    const myTask = () => data.taskId && taskOf(data.taskId);
+
+    // ---------- окна внутри страницы (не window.confirm/prompt — они уводят фокус и считались уходом) ----------
+    function ask(text, { input = null, okText = null } = {}) {
+      const dlg = document.getElementById('ask-dialog');
+      const inp = document.getElementById('ask-input');
+      document.getElementById('ask-text').textContent = text;
+      inp.hidden = input === null;
+      inp.value = input || '';
+      document.getElementById('ask-ok').textContent = okText || t('confirm_yes');
+      document.getElementById('ask-cancel').hidden = okText === 'ok-only';
+      if (okText === 'ok-only') document.getElementById('ask-ok').textContent = 'OK';
+      return new Promise((resolve) => {
+        const done = (v) => { dlg.close(); cleanup(); resolve(v); };
+        const ok = (e) => { e.preventDefault(); done(input === null ? true : inp.value); };
+        const cancel = () => done(input === null ? false : null);
+        const onCancel = (e) => { e.preventDefault(); cancel(); };
+        const form = dlg.querySelector('form');
+        form.addEventListener('submit', ok);
+        document.getElementById('ask-cancel').addEventListener('click', cancel);
+        dlg.addEventListener('cancel', onCancel);
+        function cleanup() {
+          form.removeEventListener('submit', ok);
+          document.getElementById('ask-cancel').removeEventListener('click', cancel);
+          dlg.removeEventListener('cancel', onCancel);
+        }
+        dlg.showModal();
+        if (input !== null) inp.focus();
+      });
+    }
+    ProblemBlocks.setDialogs({
+      prompt: (msg, def, cb) => ask(msg, { input: def || '' }).then((v) => cb(v === null ? null : v)),
+      alert: (msg, cb) => ask(msg, { okText: 'ok-only' }).then(() => cb && cb()),
+      confirm: (msg, cb) => ask(msg).then((v) => cb(!!v)),
+    });
+
+    // ---------- контроль: уход со страницы ----------
+    // Уход — когда вкладка скрыта или окно браузера потеряло фокус больше чем на 2 секунды.
+    // Нажатия на кнопки, блоки, выпадающие списки и окна внутри страницы фокус окна не забирают.
+    function showWatchNote() {
+      const note = document.getElementById('watch-note');
+      note.hidden = !data.watch || !!data.locked;
+      if (note.hidden) return;
+      note.textContent = [t('cww_note_on'), data.maxLeaves ? t('cww_note_leaves').replace('{n}', data.maxLeaves) : t('cww_note_leaves_log'), t('pm_note_blur')].join(' ');
+    }
+    function setLocked(on) {
+      data.locked = !!on;
+      document.getElementById('locked').hidden = !on;
+      document.getElementById('stage').hidden = !!on;
+      showWatchNote();
+    }
+    const watchActive = () => data && data.watch && data.isOpen && !data.locked;
+    async function sendWatch(type, detail) {
+      try {
+        const locked = await rpc('classwork_event', { p_token: token, p_type: type, p_detail: detail }, 10000);
+        if (locked && !data.locked) setLocked(true);
+      } catch (err) { if (err.code === 'attempt_locked') setLocked(true); }
+    }
+    let awayAt = null, blurTimer = null;
+    function markAway(reason) {
+      if (!watchActive() || awayAt) return;
+      awayAt = Date.now();
+      sendWatch('leave', { reason });
+    }
+    function markBack() {
+      clearTimeout(blurTimer); blurTimer = null;
+      if (!awayAt) return;
+      const ms = Date.now() - awayAt;
+      awayAt = null;
+      sendWatch('return', { awayMs: ms });
+    }
+    document.addEventListener('visibilitychange', () => (document.hidden ? markAway('hidden') : markBack()));
+    window.addEventListener('blur', () => {
+      clearTimeout(blurTimer);
+      blurTimer = setTimeout(() => { if (!document.hasFocus()) markAway('blur'); }, 2000);
+    });
+    window.addEventListener('focus', markBack);
+    function showToast(text) {
+      const box = document.getElementById('toast');
+      box.textContent = text;
+      box.hidden = false;
+      clearTimeout(showToast.timer);
+      showToast.timer = setTimeout(() => { box.hidden = true; }, 3000);
+    }
+    // Вставка текста (чат, опросник, песочница): большие и с ## — запрещены. Блоки копируются внутри Blockly — это не вставка.
+    const HASH_COMMENT = /(^|\n)[ \t]*##+[ \t]/;
+    document.addEventListener('paste', (e) => {
+      if (!watchActive() || !['INPUT', 'TEXTAREA'].includes((e.target || {}).tagName)) return;
+      const text = (e.clipboardData && e.clipboardData.getData('text')) || '';
+      const hash = HASH_COMMENT.test(text);
+      const large = !!data.pasteLimit && text.length >= data.pasteLimit;
+      if (hash || large) {
+        e.preventDefault();
+        showToast(hash ? t('cww_toast_hash') : t('cww_toast_large').replace('{n}', data.pasteLimit));
+      }
+      if (hash || large || text.length >= 20) sendWatch('paste', { length: text.length, blocked: hash || large, hash, text: text.slice(0, 500) });
+    }, true);
+
+    // ---------- шаги ----------
+    function renderSteps() {
+      const ol = document.getElementById('steps');
+      ol.hidden = false;
+      ol.replaceChildren(...[1, 2, 3].map((n) => el('li', { class: n < data.stage ? 'done' : n === data.stage ? 'now' : '' },
+        el('b', {}, (n < data.stage ? '✓ ' : n + '. ') + t('pm_step' + n)), el('span', { class: 'muted small' }, t('pm_step' + n + '_hint')))));
+    }
+
+    function render() {
+      renderSteps();
+      const brief = document.getElementById('brief');
+      brief.hidden = !data.brief;
+      document.getElementById('brief-text').textContent = data.brief || '';
+      const box = document.getElementById('stage');
+      if (editor) { editor.dispose(); editor = null; }
+      shownStage = data.stage;
+      if (data.stage === 1) box.replaceChildren(stage1());
+      else if (data.stage === 2) box.replaceChildren(stage2());
+      else box.replaceChildren(stage3());
+      if (editor) editor.mount();
+    }
+
+    // ---------- этап 1: песочница и опросник ----------
+    function stage1() {
+      const done = new Set((data.sandbox || []).map(Number));
+      let code = PG.sandbox;
+      try { code = localStorage.getItem(storeKey + ':sandbox') || PG.sandbox; } catch {}
+      const area = el('textarea', { class: 'code-input pm-sandbox-code', spellcheck: 'false', rows: 22 });
+      area.value = code;
+      area.addEventListener('input', () => { try { localStorage.setItem(storeKey + ':sandbox', area.value); } catch {} });
+      const screen = GameKit.stage({ getCode: () => area.value });
+      GameKit.warm();
+      const form = reflectionForm();
+      const count = el('span', { class: 'muted small' });
+      const update = () => {
+        count.textContent = t('pm_sb_count').replace('{n}', done.size).replace('{k}', PM_SANDBOX.length);
+        form.classList.toggle('pm-disabled', done.size < 3);
+        form.querySelector('button[type=submit]').disabled = done.size < 3;
+        form.querySelector('.pm-need').hidden = done.size >= 3;
+      };
+      const cards = PM_SANDBOX.map((x, i) => {
+        const box = el('input', { type: 'checkbox' });
+        box.checked = done.has(i + 1);
+        box.addEventListener('change', async () => {
+          if (box.checked) done.add(i + 1); else done.delete(i + 1);
+          update();
+          try { await rpc('problem_sandbox', { p_token: token, p_done: [...done] }, 10000); } catch {}
+        });
+        return el('details', { class: 'pm-exp' + (done.has(i + 1) ? ' done' : ''), open: i === 0 },
+          el('summary', {}, el('b', {}, `${i + 1}. ${tr(x.title)}`)),
+          el('p', {}, tr(x.text)),
+          el('p', { class: 'pm-try' }, '🔧 ', tr(x.try)),
+          el('label', { class: 'inline' }, box, ' ', t('pm_sb_tried')));
+      });
+      update();
+      return el('div', {},
+        el('div', { class: 'card' },
+          el('h2', { style: 'margin-top:0' }, t('pm_s1_title')),
+          el('p', { class: 'muted' }, t('pm_s1_intro'))),
+        el('div', { class: 'pm-sandbox' },
+          el('div', { class: 'card pm-exps' }, el('div', { class: 'row spread' }, el('b', {}, t('pm_sb_experiments')), count), cards),
+          el('div', { class: 'card' },
+            screen.node,
+            el('div', { class: 'row spread', style: 'margin:10px 0 4px' }, el('b', {}, 'Treasure Hunter — Python'),
+              el('button', { type: 'button', class: 'secondary small', onclick: async () => {
+                if (!(await ask(t('pm_sb_reset_q')))) return;
+                area.value = PG.sandbox; try { localStorage.removeItem(storeKey + ':sandbox'); } catch {}
+              } }, t('cw_reset'))),
+            area)),
+        form);
+    }
+
+    function reflectionForm() {
+      const rates = {};
+      const rows = PM_TOPICS.map((k) => {
+        const name = 'rate-' + k;
+        return el('div', { class: 'pm-rate' }, el('span', {}, t('pm_topic_' + k)),
+          el('span', { class: 'pm-pills' }, [1, 2, 3, 4, 5].map((v) => {
+            const r = el('input', { type: 'radio', name, value: v });
+            r.addEventListener('change', () => { rates[k] = v; });
+            return el('label', { title: t('pm_rate_' + v) }, r, el('span', {}, String(v)));
+          })));
+      });
+      const q = (key) => el('div', {}, el('label', {}, t(key)), el('textarea', { name: key, rows: 2, maxlength: 600 }));
+      const form = el('form', { class: 'card pm-reflect' },
+        el('h2', { style: 'margin-top:0' }, '📝 ' + t('pm_rf_title')),
+        el('p', { class: 'muted' }, t('pm_rf_intro')),
+        el('p', { class: 'notice small pm-need' }, t('pm_rf_need')),
+        el('div', { class: 'muted small' }, t('pm_rf_scale')),
+        rows,
+        q('pm_rf_clear'), q('pm_rf_unclear'), q('pm_rf_need_more'),
+        el('div', { class: 'row', style: 'margin-top:12px' }, el('button', { type: 'submit' }, t('pm_rf_submit'))),
+        el('div', { class: 'error' }));
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const errBox = form.querySelector('.error');
+        if (PM_TOPICS.some((k) => !rates[k])) { errBox.textContent = t('pm_rf_rate_all'); return; }
+        const answers = { rate: rates };
+        for (const k of ['pm_rf_clear', 'pm_rf_unclear', 'pm_rf_need_more']) answers[k.replace('pm_rf_', '')] = form.elements[k].value.trim();
+        form.querySelector('button[type=submit]').disabled = true;
+        try {
+          data = await rpc('problem_reflect', { p_token: token, p_answers: answers }, 20000);
+          await reveal();
+          render();
+        } catch (err) { errBox.textContent = err.message; form.querySelector('button[type=submit]').disabled = false; }
+      });
+      return form;
+    }
+
+    // «Барабан»: проблема выпадает случайно — показываем это пару секунд.
+    function reveal() {
+      const keys = Object.keys(PG.problems);
+      const box = el('div', { class: 'card pm-reveal' }, el('p', { class: 'muted' }, t('pm_reveal')), el('h2', {}, ''));
+      document.getElementById('stage').replaceChildren(box);
+      const h = box.querySelector('h2');
+      const mine = myTask();
+      return new Promise((resolve) => {
+        let i = 0;
+        const timer = setInterval(() => {
+          const k = keys[Math.floor(Math.random() * keys.length)];
+          h.textContent = gameTitle(PG.problems[k].game) + ': ' + tr(PG.problems[k].title);
+          if (++i > 18) {
+            clearInterval(timer);
+            if (mine) h.textContent = gameTitle(PG.problems[mine.key].game) + ': ' + tr(PG.problems[mine.key].title);
+            h.classList.add('pm-picked');
+            setTimeout(resolve, 1400);
+          }
+        }, 110);
+      });
+    }
+
+    // ---------- этап 2: своя проблема ----------
+    function stage2() {
+      const tk = myTask();
+      const p = PG.problems[tk.key];
+      return el('div', {}, problemCard(tk, p), swapBox(), editorCard(tk, p));
+    }
+
+    function problemCard(tk, p) {
+      const g = PG.games.find((x) => x.id === p.game);
+      const hint = el('p', { class: 'notice small', hidden: true }, '💡 ', tr(p.hint));
+      const screen = GameKit.stage({});
+      const gameBox = el('div', { hidden: true }, screen.node);
+      const play = (withFix) => {
+        gameBox.hidden = false;
+        const fixes = {};
+        if (withFix && editor && editor.taskId === tk.id) fixes[tk.key] = editor.code();
+        screen.run(ProblemKit.gameCode(g, fixes));
+      };
+      GameKit.warm();
+      return el('div', { class: 'card pm-problem' },
+        el('div', { class: 'row spread' },
+          el('span', { class: 'badge' }, `${tr(g.title)} · ${t('pm_problem_n').replace('{n}', p.n)}`),
+          el('span', { class: 'muted small' }, `${p.cls}.${p.method}()`)),
+        el('h2', {}, tr(p.title)),
+        el('div', { class: 'pm-two' },
+          el('div', {}, el('b', {}, '🐞 ' + t('pm_what_broken')), el('p', {}, tr(p.story))),
+          el('div', {}, el('b', {}, '🎯 ' + t('pm_what_todo')), el('p', {}, tr(p.goal)))),
+        el('p', { class: 'muted small' }, tr(g.about)),
+        el('div', { class: 'row' },
+          el('button', { type: 'button', class: 'secondary small', onclick: () => play(false) }, '▶ ' + t('pm_play_broken')),
+          el('button', { type: 'button', class: 'secondary small', onclick: () => play(true) }, '▶ ' + t('pm_play_mine')),
+          el('button', { type: 'button', class: 'secondary small', onclick: () => { hint.hidden = !hint.hidden; } }, '💡 ' + t('pm_hint'))),
+        hint, gameBox);
+    }
+
+    function swapBox() {
+      const box = el('div', { class: 'card pm-swap' });
+      const incoming = data.swaps.filter((s) => s.incoming);
+      const outgoing = data.swaps.find((s) => !s.incoming);
+      const answer = async (s, accept) => {
+        try {
+          data = await rpc('problem_swap_answer', { p_token: token, p_swap: s.id, p_accept: accept }, 15000);
+          if (accept && !outgoing) showToast(t('pm_swap_done'));
+          render();
+        } catch (err) { showError(err); refresh(true); }
+      };
+      for (const s of incoming) {
+        box.append(el('div', { class: 'notice pm-swap-in' },
+          t('pm_swap_in').replace('{name}', s.name).replace('{p}', keyTitle(s.key)),
+          el('span', { class: 'row', style: 'margin-top:6px' },
+            el('button', { type: 'button', class: 'small', onclick: () => answer(s, true) }, t('pm_swap_accept')),
+            el('button', { type: 'button', class: 'secondary small', onclick: () => answer(s, false) }, t('pm_swap_decline')))));
+      }
+      if (outgoing) {
+        box.append(el('div', { class: 'muted' }, '⏳ ', t('pm_swap_wait').replace('{name}', outgoing.name).replace('{p}', keyTitle(outgoing.key)), ' ',
+          el('button', { type: 'button', class: 'secondary small', onclick: () => answer(outgoing, false) }, t('cancel'))));
+      } else if (data.classmates.length) {
+        const sel = el('select', {}, el('option', { value: '' }, t('pm_swap_pick')),
+          data.classmates.map((c) => el('option', { value: c.id }, `${c.name} — ${keyTitle(c.key)}`)));
+        box.append(el('details', {}, el('summary', { class: 'muted' }, '🔄 ' + t('pm_swap_title')),
+          el('p', { class: 'muted small' }, t('pm_swap_intro')),
+          el('div', { class: 'row' }, sel, el('button', { type: 'button', class: 'secondary small', onclick: async () => {
+            if (!sel.value) return;
+            try { data = await rpc('problem_swap_request', { p_token: token, p_to: Number(sel.value) }, 15000); render(); } catch (err) { showError(err); }
+          } }, t('pm_swap_offer')))));
+      }
+      if (!box.childNodes.length) return null;
+      return box;
+    }
+
+    // Редактор блоков для задачи tk (этап 2 — своя, этап 3 — любая своей игры).
+    function editorCard(tk, p, { onSolved } = {}) {
+      const host = el('div', { class: 'pm-blockly' }, el('p', { class: 'muted', style: 'padding:16px' }, t('pm_loading_blocks')));
+      const pyBox = el('pre', { class: 'code-view pm-py' });
+      const status = el('span', { class: 'muted small' });
+      const saveState = el('span', { class: 'muted small' });
+      const results = el('div', { class: 'pm-results' });
+      const checkBtn = el('button', { type: 'button' }, '✔ ' + t('pm_check'));
+      const sol = data.solutions[tk.id] || {};
+      // Черновик этого браузера свежее того, что на сервере (сохраняется через 2,5 с); на другом компьютере — с сервера.
+      let state = sol.blocks || null;
+      try { const d = localStorage.getItem(storeKey + ':blocks:' + tk.id); if (d) state = JSON.parse(d).state || state; } catch {}
+      let view = null, saveTimer = null;
+      const showPy = () => { if (view) pyBox.textContent = view.code(); };
+      async function save() {
+        clearTimeout(saveTimer); saveTimer = null;
+        if (!view) return;
+        try {
+          await rpc('problem_save', { p_token: token, p_task_id: tk.id, p_code: view.code(), p_blocks: view.state() }, 15000);
+          saveState.textContent = t('cw_saved');
+        } catch (err) {
+          saveState.textContent = t('cw_save_failed');
+          if (err.code === 'attempt_locked') setLocked(true);
+        }
+      }
+      const changed = () => {
+        showPy();
+        saveState.textContent = t('cw_saving');
+        try { localStorage.setItem(storeKey + ':blocks:' + tk.id, JSON.stringify({ at: Date.now(), state: view.state() })); } catch {}
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(save, 2500);
+      };
+      checkBtn.addEventListener('click', async () => {
+        if (!view) return;
+        checkBtn.disabled = true;
+        results.replaceChildren();
+        try {
+          await save();
+          const res = await ProblemKit.check(tk, p, view.code(), (k) => { status.textContent = t(k); });
+          status.textContent = t('cw_checking');
+          const chk = await rpc('classwork_check', {
+            p_token: token, p_task_id: tk.id, p_code: view.code(),
+            p_results: res.map((r) => ({ output: (r.output || '').slice(0, 20000), error: (r.error || '').slice(0, 2000), timeout: !!r.timeout })),
+          }, 20000);
+          status.textContent = '';
+          const s = data.solutions[tk.id] || (data.solutions[tk.id] = {});
+          Object.assign(s, { passed: chk.passed, total: chk.total });
+          if (chk.solved && !s.solvedAt) s.solvedAt = new Date().toISOString();
+          results.replaceChildren(ProblemKit.resultsView(p, tk, res, chk));
+          if (chk.solved && onSolved) onSolved();
+          else if (chk.solved && tk.id === data.taskId) {
+            results.prepend(el('div', { class: 'pm-win' }, el('h2', {}, '🎉 ' + t('pm_solved_title')), el('p', {}, t('pm_solved_text')),
+              el('button', { type: 'button', onclick: () => refresh(true) }, t('pm_go_team'))));
+          }
+        } catch (err) {
+          status.textContent = err.message;
+          if (err.code === 'attempt_locked') setLocked(true);
+          if (err.code === 'classwork_closed') document.getElementById('closed').hidden = false;
+        } finally { checkBtn.disabled = false; }
+      });
+      const resetBtn = el('button', { type: 'button', class: 'secondary small', onclick: async () => {
+        if (!view || !(await ask(t('pm_reset_q')))) return;
+        view.set(p.start); changed();
+      } }, '↺ ' + t('pm_reset'));
+      const card = el('div', { class: 'card pm-editor' },
+        el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, '🧩 ' + t('pm_blocks_title')), saveState),
+        el('p', { class: 'muted small' }, t(p.override ? 'pm_blocks_intro_override' : 'pm_blocks_intro').replace('{m}', `${p.cls}.${p.method}`)),
+        el('div', { class: 'pm-work' }, host,
+          el('div', { class: 'pm-side' }, el('b', {}, t('pm_python')), el('p', { class: 'muted small' }, t('pm_python_hint')), pyBox)),
+        el('div', { class: 'row', style: 'margin-top:10px' }, checkBtn, resetBtn, status),
+        el('p', { class: 'muted small' }, t('pm_tests_info').replace('{n}', (tk.tests || []).length)),
+        results);
+      editor = {
+        taskId: tk.id,
+        code: () => (view ? view.code() : ''),
+        async mount() {
+          try {
+            await ProblemBlocks.load();
+            host.replaceChildren();
+            view = ProblemBlocks.mount(host, p, { state: state || p.start, onChange: changed });
+            showPy();
+            new ResizeObserver(() => view && view.resize()).observe(host);
+          } catch (err) { host.replaceChildren(el('p', { class: 'error', style: 'padding:16px' }, err.message)); }
+        },
+        dispose() { if (saveTimer) save(); if (view) view.dispose(); view = null; },
+      };
+      return card;
+    }
+
+    // ---------- этап 3: команда ----------
+    function stage3() {
+      const g = PG.games.find((x) => x.id === data.room);
+      const wrap = el('div', { class: 'pm-team' });
+      const head = el('div', { class: 'card' },
+        el('h2', { style: 'margin-top:0' }, '🤝 ' + t('pm_team_title').replace('{g}', tr(g.title))),
+        el('p', { class: 'muted' }, t('pm_team_intro').replace('{n}', data.bonus)),
+        el('div', { id: 'pm-board' }));
+      const list = el('div', { class: 'card pm-list' }, el('b', {}, t('pm_team_problems')), el('div', { id: 'pm-plist' }));
+      const screen = GameKit.stage({});
+      GameKit.warm();
+      const gameCard = el('div', { class: 'card' },
+        el('div', { class: 'row spread' }, el('b', {}, '🎮 ' + t('pm_team_game')),
+          el('button', { type: 'button', class: 'small', onclick: () => screen.run(ProblemKit.gameCode(g, fixesCode())) }, '▶ ' + t('pm_team_play'))),
+        el('p', { class: 'muted small' }, t('pm_team_game_hint')), screen.node);
+      const chat = chatCard();
+      const editBox = el('div', { id: 'pm-edit' });
+      wrap.append(head, el('div', { class: 'pm-team-grid' }, el('div', {}, list, gameCard), chat), editBox);
+      setTimeout(() => loadRoom(true), 0);
+      return wrap;
+    }
+    function fixesCode() {
+      const out = {};
+      for (const [k, v] of Object.entries((room && room.fixes) || {})) out[k] = v.code;
+      return out;
+    }
+
+    function renderBoard() {
+      const box = document.getElementById('pm-board');
+      if (!box || !room) return;
+      box.replaceChildren(el('div', { class: 'pm-board' }, room.board.map((b) => {
+        const g = PG.games.find((x) => x.id === b.room);
+        return el('div', { class: 'pm-board-row' + (b.room === data.room ? ' mine' : '') },
+          el('span', {}, (b.place === 1 ? '🏆 ' : b.place ? '🏁 ' : '') + tr(g.title)),
+          el('span', { class: 'bar' }, el('span', { style: `width:${Math.round((100 * b.solved) / b.total)}%` })),
+          el('span', { class: 'muted small' }, `${b.solved}/${b.total}` + (b.place ? ' · ' + t('pm_place').replace('{n}', b.place) : '')));
+      })));
+    }
+
+    function renderProblems() {
+      const box = document.getElementById('pm-plist');
+      if (!box || !room) return;
+      const g = PG.games.find((x) => x.id === data.room);
+      box.replaceChildren(...g.problems.map((key) => {
+        const p = PG.problems[key];
+        const tk = data.tasks.find((x) => x.key === key);
+        const fix = room.fixes[key];
+        const who = room.members.filter((m) => m.key === key).map((m) => m.name);
+        const mineSolved = tk && data.solutions[tk.id] && data.solutions[tk.id].solvedAt;
+        return el('div', { class: 'pm-prow' + (fix ? ' ok' : '') },
+          el('span', { class: 'pm-pstate' }, fix ? '✓' : '✗'),
+          el('span', {}, el('b', {}, `${p.n}. ${tr(p.title)}`), el('br'),
+            el('span', { class: 'muted small' }, (who.length ? t('pm_assigned').replace('{n}', who.join(', ')) : t('pm_nobody')) +
+              (fix ? ' · ' + t('pm_fixed_by').replace('{n}', fix.by) : ''))),
+          tk && !mineSolved ? el('button', { type: 'button', class: 'secondary small', onclick: () => openHelp(tk) }, t(fix ? 'pm_try_too' : 'pm_help')) : null);
+      }));
+    }
+
+    function openHelp(tk) {
+      const p = PG.problems[tk.key];
+      if (editor) { editor.dispose(); editor = null; }
+      const box = document.getElementById('pm-edit');
+      box.replaceChildren(problemCard(tk, p), editorCard(tk, p, { onSolved: () => { showToast(t('pm_help_done')); loadRoom(true); } }));
+      editor.mount();
+      box.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    function chatCard() {
+      const list = el('div', { class: 'pm-chat-list', id: 'pm-chat' });
+      const input = el('textarea', { rows: 2, maxlength: 500, placeholder: t('pm_chat_placeholder') });
+      const send = async (taskId) => {
+        const text = input.value.trim();
+        if (!text && !taskId) return;
+        try {
+          await rpc('problem_post', { p_token: token, p_text: text, p_task: taskId || null }, 15000);
+          input.value = '';
+          loadRoom();
+        } catch (err) { showToast(err.message); if (err.code === 'attempt_locked') setLocked(true); }
+      };
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } });
+      return el('div', { class: 'card pm-chat' },
+        el('b', {}, '💬 ' + t('pm_chat')),
+        el('p', { class: 'muted small' }, t('pm_chat_hint')),
+        list, input,
+        el('div', { class: 'row spread', style: 'margin-top:6px' },
+          el('button', { type: 'button', class: 'small', onclick: () => send() }, t('pm_send')),
+          el('button', { type: 'button', class: 'secondary small', title: t('pm_share_hint'), onclick: () => send(data.taskId) }, '🧩 ' + t('pm_share'))));
+    }
+
+    function renderChat() {
+      const list = document.getElementById('pm-chat');
+      if (!list) return;
+      const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
+      list.replaceChildren(...(messages.length ? messages.map((m) => {
+        const like = el('button', { type: 'button', class: 'pm-like' + (m.liked ? ' on' : ''), disabled: m.mine, title: t('pm_like') }, `❤ ${m.likes || 0}`);
+        like.addEventListener('click', async () => {
+          try { m.liked = await rpc('problem_like', { p_token: token, p_message: m.id }, 10000); m.likes += m.liked ? 1 : -1; renderChat(); } catch (err) { showToast(err.message); }
+        });
+        return el('div', { class: 'pm-msg' + (m.mine ? ' mine' : '') },
+          el('div', { class: 'muted small' }, `${m.name} · ${fmtTime(m.at)}`),
+          m.text ? el('div', {}, m.text) : null,
+          m.blocks ? el('button', { type: 'button', class: 'secondary small', onclick: () => viewBlocks(m) }, '🧩 ' + t('pm_view_solution').replace('{p}', keyTitle(m.key))) : null,
+          like);
+      }) : [el('p', { class: 'muted small' }, t('pm_chat_empty'))]));
+      if (atBottom) list.scrollTop = list.scrollHeight;
+    }
+
+    async function viewBlocks(m) {
+      const dlg = document.getElementById('view-dialog');
+      const p = PG.problems[m.key];
+      document.getElementById('vd-title').textContent = `${m.name}: ${keyTitle(m.key)}`;
+      const host = document.getElementById('vd-blocks');
+      host.replaceChildren();
+      dlg.showModal();
+      await ProblemBlocks.load();
+      const v = ProblemBlocks.mount(host, p, { state: m.blocks, readOnly: true });
+      document.getElementById('vd-code').textContent = v.code();
+      const close = () => { v.dispose(); dlg.close(); dlg.removeEventListener('close', close); };
+      dlg.addEventListener('close', close);
+    }
+    document.getElementById('vd-close').addEventListener('click', () => document.getElementById('view-dialog').close());
+
+    async function loadRoom(full) {
+      if (data.stage !== 3) return;
+      try {
+        const r = await rpc('problem_room', { p_token: token, p_after: full ? 0 : lastMsg }, 15000);
+        if (full) { messages.length = 0; lastMsg = 0; }
+        for (const m of r.messages) { if (m.id > lastMsg) { messages.push(m); lastMsg = m.id; } }
+        for (const m of messages) { const l = r.likes[m.id]; if (l) { m.likes = l[0]; m.liked = l[1]; } }
+        // Учитель мог удалить сообщение: оставляем только те, что есть среди последних 200.
+        const known = new Set(Object.keys(r.likes).map(Number));
+        for (let i = messages.length - 1; i >= 0; i--) if (!known.has(messages[i].id)) messages.splice(i, 1);
+        room = r;
+        renderBoard(); renderProblems(); renderChat();
+      } catch (err) { if (err.code === 'attempt_locked') setLocked(true); }
+    }
+
+    // ---------- общее ----------
+    const tr = (x) => (x && (x[LANG] || (LANG === 'tr' && x.en) || x.ru)) || '';
+    const gameTitle = (id) => tr((PG.games.find((g) => g.id === id) || {}).title);
+    const keyTitle = (key) => (PG.problems[key] ? `${gameTitle(PG.problems[key].game)} ${PG.problems[key].n}. ${tr(PG.problems[key].title)}` : '?');
+
+    async function loadAttempt() {
+      data = await rpc('problem_attempt', { p_token: token }, 20000);
+      document.getElementById('who').textContent = data.name;
+      document.getElementById('closed').hidden = data.isOpen;
+      showWatchNote();
+      if (data.locked) setLocked(true);
+      render();
+      setInterval(() => refresh(), 8000);
+      setInterval(() => { if (!document.hidden && data.stage === 3 && !data.locked) loadRoom(); }, 4000);
+    }
+
+    // Обновление: обмен, разблокировка, закрытие. Этап сменился — перерисовываем.
+    async function refresh(force) {
+      if (document.hidden && !force) return;
+      try {
+        const fresh = await rpc('problem_attempt', { p_token: token }, 15000);
+        const swapsChanged = JSON.stringify(fresh.swaps) !== JSON.stringify(data.swaps) || JSON.stringify(fresh.classmates) !== JSON.stringify(data.classmates);
+        const stageChanged = fresh.stage !== shownStage || fresh.taskId !== data.taskId;
+        const lockChanged = !!fresh.locked !== !!data.locked;
+        for (const [k, v] of Object.entries(fresh.solutions)) data.solutions[k] = { ...(data.solutions[k] || {}), ...v };
+        Object.assign(data, { isOpen: fresh.isOpen, watch: fresh.watch, maxLeaves: fresh.maxLeaves, pasteLimit: fresh.pasteLimit,
+          brief: fresh.brief, bonus: fresh.bonus, swaps: fresh.swaps, classmates: fresh.classmates });
+        document.getElementById('closed').hidden = data.isOpen;
+        if (lockChanged) setLocked(fresh.locked);
+        showWatchNote();
+        if (stageChanged || force) {
+          Object.assign(data, fresh);
+          render();
+        } else if (swapsChanged && data.stage === 2) {
+          const old = document.querySelector('.pm-swap');
+          const fresh2 = swapBox();
+          if (old && fresh2) old.replaceWith(fresh2);
+          else if (old) old.remove();
+          else if (fresh2) document.querySelector('.pm-problem').after(fresh2);
+        }
+        if (fresh.tasks && JSON.stringify(fresh.tasks) !== JSON.stringify(data.tasks)) data.tasks = fresh.tasks;
+        showError(null);
+      } catch (err) {
+        if (err.code === 'unauthorized') { try { localStorage.removeItem(storeKey); } catch {} location.reload(); }
+      }
+    }
+
+    document.getElementById('join-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        token = await rpc('join_classwork', { p_code: code, p_name: document.getElementById('name').value });
+        try { localStorage.setItem(storeKey, token); } catch {}
+        document.getElementById('join').hidden = true;
+        await loadAttempt();
+      } catch (err) { showError(err); }
+    });
+
+    (async function start() {
+      try {
+        const cw = await rpc('classwork_by_code', { p_code: code }, 20000);
+        if (cw.mode !== 'problem') { location.replace('classwork.html?code=' + encodeURIComponent(code)); return; }
+        showError(null);
+        document.getElementById('title').textContent = cw.title;
+        document.title = cw.title + ' — AI Marker';
+        if (token) {
+          try { return await loadAttempt(); } catch (err) {
+            if (err.code !== 'unauthorized') throw err;
+            token = null;
+          }
+        }
+        if (!cw.isOpen) { document.getElementById('closed').hidden = false; return; }
+        document.getElementById('join').hidden = false;
+      } catch (err) {
+        showError(err);
+        if (err.code === 'network' || err.code === 'server_error') setTimeout(start, 5000);
+      }
+    })();
+  </script>
+</body>
+</html>

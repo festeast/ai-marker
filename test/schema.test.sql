@@ -1130,3 +1130,76 @@ select pg_temp.check(classwork_progress(:gp_id)->'students'->0->'solutions'->(:g
 select pg_temp.check(classwork_progress(:gp_id)->'tasks'->0->'hints'->0->>'text' is null, 'в прогрессе без текста подсказок');
 reset request.jwt.claim.sub;
 reset role;
+
+-- ---------- «Решение проблемы» ----------
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select create_classwork('Проблемы ООП', '10А', 'problem') as pm \gset
+select (:'pm'::jsonb->>'id')::bigint as pm_id, :'pm'::jsonb->>'code' as pm_code \gset
+select pg_temp.check((:'pm'::jsonb->>'taskCount')::int = 21 and (:'pm'::jsonb->>'watch')::boolean and :'pm'::jsonb->>'maxLeaves' = '3', '21 проблема, контроль включён, 3 ухода');
+select pg_temp.check(problem_overview(:pm_id)->'tasks'->0->>'key' = 'td1', 'первая проблема td1');
+reset request.jwt.claim.sub;
+set role anon;
+select pg_temp.check(classwork_by_code(:'pm_code')->>'mode' = 'problem', 'режим виден по коду');
+select join_classwork(:'pm_code', 'Ученик 1') as p1 \gset
+select join_classwork(:'pm_code', 'Ученик 2') as p2 \gset
+select join_classwork(:'pm_code', 'Ученик 3') as p3 \gset
+select pg_temp.check(problem_attempt(:'p1')->>'stage' = '1', 'этап 1 после входа');
+select pg_temp.expect_error(format('select problem_room(%L)', :'p1'), 'problem_not_solved');
+select problem_sandbox(:'p1', '[1,2,3]');
+select problem_reflect(:'p1', '{"rate":{"class":4},"clear":"классы"}') as a1 \gset
+select problem_reflect(:'p2', '{"rate":{"class":2}}') as a2 \gset
+select problem_reflect(:'p3', '{"rate":{"class":5}}') as a3 \gset
+select pg_temp.check(:'a1'::jsonb->>'stage' = '2' and :'a1'::jsonb->>'taskId' is not null, 'после опросника выпала проблема');
+select pg_temp.check(:'a1'::jsonb->>'room' <> :'a2'::jsonb->>'room' and :'a2'::jsonb->>'room' <> :'a3'::jsonb->>'room'
+  and :'a1'::jsonb->>'room' <> :'a3'::jsonb->>'room', 'три ученика — три разные игры');
+select (:'a1'::jsonb->>'taskId')::bigint as t1, (:'a2'::jsonb->>'taskId')::bigint as t2 \gset
+select pg_temp.check(jsonb_array_length(:'a1'::jsonb->'tasks') = 7, '7 задач своей игры');
+select pg_temp.check((select count(*) from jsonb_array_elements(:'a1'::jsonb->'tasks') x where x->'tests' <> 'null'::jsonb) = 1, 'тесты только у своей проблемы');
+select pg_temp.check(problem_reflect(:'p1', '{"rate":{"class":5}}')->>'taskId' = :'t1'::text, 'повторный опросник не меняет проблему');
+-- обмен
+select pg_temp.check(jsonb_array_length(problem_attempt(:'p1')->'classmates') = 2, 'двое для обмена');
+select problem_swap_request(:'p1', (problem_attempt(:'p2')->>'me')::bigint) as sw \gset
+select pg_temp.expect_error(format('select problem_swap_request(%L, %s)', :'p1', (problem_attempt(:'p3')->>'me')::bigint), 'swap_pending');
+select (problem_attempt(:'p2')->'swaps'->0->>'id')::bigint as sw_id \gset
+select pg_temp.check((problem_attempt(:'p2')->'swaps'->0->>'incoming')::boolean, 'второй видит входящий обмен');
+select problem_swap_answer(:'p2', :sw_id, true) as a2 \gset
+select pg_temp.check((:'a2'::jsonb->>'taskId')::bigint = :t1 and (problem_attempt(:'p1')->>'taskId')::bigint = :t2, 'проблемы обменялись');
+-- своя проблема решается, чужая нет
+select pg_temp.expect_error(format('select problem_save(%L, %s, %L, %L)', :'p1', :t1, 'x', '{}'), 'problem_not_yours');
+select problem_save(:'p1', :t2, 'def f(self): pass', '{"blocks":{}}');
+select pg_temp.check(problem_attempt(:'p1')->'solutions'->(:t2)::text->'blocks' = '{"blocks":{}}'::jsonb, 'блоки сохранены');
+select classwork_check(:'p1', :t2, 'ok', (select jsonb_agg(jsonb_build_object('output', x->>'output')) from jsonb_array_elements(t->'tests') x)) as ck
+  from jsonb_array_elements(problem_attempt(:'p1')->'tasks') t where (t->>'id')::bigint = :t2 \gset
+select pg_temp.check((:'ck'::jsonb->>'solved')::boolean, 'проблема решена');
+select pg_temp.check(problem_attempt(:'p1')->>'stage' = '3', 'этап 3');
+select problem_room(:'p1') as rm \gset
+select pg_temp.check(:'rm'::jsonb->'fixes' ? (select t->>'key' from jsonb_array_elements(problem_attempt(:'p1')->'tasks') t where (t->>'id')::bigint = :t2), 'решение попало в сборку игры');
+select pg_temp.check((select (x->>'solved')::int from jsonb_array_elements(:'rm'::jsonb->'board') x where x->>'room' = :'rm'::jsonb->>'room') = 1, 'в таблице игр 1 из 7');
+select pg_temp.expect_error(format('select problem_swap_request(%L, %s)', :'p1', (problem_attempt(:'p3')->>'me')::bigint), 'swap_not_allowed');
+-- чат и лайки
+select problem_post(:'p1', 'Вот моё решение', :t2) as m1 \gset
+select pg_temp.expect_error(format('select problem_post(%L, %L)', :'p1', 'ещё'), 'too_fast');
+select pg_temp.expect_error(format('select problem_post(%L, %L)', :'p2', 'привет'), 'problem_not_solved');
+select pg_temp.expect_error(format('select problem_like(%L, %s)', :'p1', :m1), 'invalid_request');
+select pg_temp.check(problem_room(:'p1')->'messages'->0->'blocks' = '{"blocks":{}}'::jsonb, 'решение приложено к сообщению');
+select pg_temp.check(jsonb_array_length(problem_room(:'p1', :m1)->'messages') = 0, 'новых сообщений нет');
+-- этап 3: можно чинить другие проблемы своей игры
+select (t->>'id')::bigint as t_other from jsonb_array_elements(problem_attempt(:'p1')->'tasks') t where (t->>'id')::bigint <> :t2 limit 1 \gset
+select problem_save(:'p1', :t_other, 'x', null);
+select pg_temp.check((select count(*) from jsonb_array_elements(problem_attempt(:'p1')->'tasks') x where x->'tests' <> 'null'::jsonb) = 7, 'на этапе 3 открыты тесты всей игры');
+-- учитель
+set role authenticated;
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select problem_overview(:pm_id) as ov \gset
+select pg_temp.check(jsonb_array_length(:'ov'::jsonb->'students') = 3 and :'ov'::jsonb->'students'->0->'reflection'->'rate'->>'class' = '5', 'учитель видит учеников и рефлексию');
+select pg_temp.check(jsonb_array_length(problem_teacher_room(:pm_id, :'rm'::jsonb->>'room')->'messages') = 1, 'учитель видит чат');
+select pg_temp.check((problem_set_bonus(:pm_id, 50)->>'bonus')::int = 50, 'экстра-баллы');
+select problem_assign((problem_attempt(:'p3')->>'me')::bigint, null);
+select problem_delete_message(:m1);
+reset request.jwt.claim.sub;
+set role anon;
+select pg_temp.check(problem_attempt(:'p3')->>'stage' = '1', 'учитель вернул ученика на этап 1');
+select pg_temp.check(jsonb_array_length(problem_room(:'p1')->'messages') = 0, 'сообщение удалено');
+select pg_temp.check((select count(*) from classwork_tasks) = 0, 'ученик не читает таблицы');
+reset role;

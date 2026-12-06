@@ -1,0 +1,370 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-i18n="title_problem">Решение проблемы — AI Marker</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="icon" href="favicon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script>
+  <script src="config.js"></script><script src="i18n.js"></script><script src="problem-i18n.js"></script><script src="app.js"></script>
+  <script src="teacher-common.js"></script>
+  <script src="game-sprites.js"></script><script src="game-runtime.js"></script>
+  <script src="problem-games.js"></script><script src="problem-blocks.js"></script><script src="problem-kit.js"></script>
+</head>
+<body>
+  <main class="wrap">
+    <p><a href="classworks.html" data-i18n="cw_back"></a></p>
+    <div class="card">
+      <div class="row spread">
+        <h1 id="heading" style="margin:0"></h1>
+        <span class="badge hk-kind" data-i18n="pm_badge"></span>
+      </div>
+      <p class="muted" data-i18n="pmt_intro"></p>
+      <label data-i18n="code"></label>
+      <div class="row"><span class="code-box" id="code"></span><button class="secondary small" id="copy-code" data-i18n="copy"></button></div>
+      <label data-i18n="link"></label>
+      <div class="row"><a id="link" target="_blank"></a><button class="secondary small" id="copy-link" data-i18n="copy"></button></div>
+      <label for="brief" data-i18n="hk_brief_title"></label>
+      <textarea id="brief" rows="2" maxlength="5000"></textarea>
+      <div class="row" style="margin-top:12px">
+        <button class="secondary" id="toggle"></button>
+        <button class="secondary small" id="save-brief" data-i18n="save"></button>
+        <span class="muted small" id="brief-msg"></span>
+      </div>
+    </div>
+
+    <div class="card watch-panel" id="watch-panel">
+      <h2 style="margin:0">🛡 <span data-i18n="cww_title"></span></h2>
+      <p class="muted small" data-i18n="cww_hint"></p>
+      <label class="check"><input type="checkbox" id="w-on"><span data-i18n="cww_on"></span></label>
+      <div class="row" style="margin-top:8px">
+        <label class="row" style="margin:0"><span data-i18n="cww_leaves"></span>
+          <input type="number" id="w-leaves" min="1" max="100" step="1" style="width:80px;margin:0"></label>
+        <label class="row" style="margin:0"><span data-i18n="cww_paste"></span>
+          <input type="number" id="w-paste" min="20" max="100000" step="10" style="width:100px;margin:0">
+          <span class="muted" data-i18n="cww_chars"></span></label>
+        <button type="button" class="secondary small" id="w-save" data-i18n="save"></button>
+        <span class="muted small" id="w-msg"></span>
+      </div>
+      <p class="muted small" style="margin-top:4px" data-i18n="pm_note_blur"></p>
+    </div>
+
+    <div class="card">
+      <div class="row spread"><h2 style="margin:0">🏁 <span data-i18n="pmt_board"></span></h2><span class="muted small" data-i18n="pmt_refresh_hint"></span></div>
+      <div id="board"></div>
+      <div class="row" style="margin-top:12px">
+        <label class="row" style="margin:0"><span data-i18n="pmt_bonus"></span>
+          <input type="number" id="bonus" min="0" max="1000" step="5" style="width:90px;margin:0"></label>
+        <button type="button" class="secondary small" id="bonus-save" data-i18n="save"></button>
+        <span class="muted small" id="bonus-msg"></span>
+      </div>
+      <p class="muted small" data-i18n="pmt_bonus_hint"></p>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab" data-tab="progress" data-i18n="pmt_tab_students"></button>
+      <button type="button" class="tab" data-tab="reflect" data-i18n="pmt_tab_reflect"></button>
+      <button type="button" class="tab" data-tab="rooms" data-i18n="pmt_tab_rooms"></button>
+      <button type="button" class="tab" data-tab="problems" data-i18n="pmt_tab_problems"></button>
+    </div>
+    <div class="card" id="tab-progress"></div>
+    <div class="card" id="tab-reflect" hidden></div>
+    <div class="card" id="tab-rooms" hidden></div>
+    <div class="card" id="tab-problems" hidden></div>
+  </main>
+  <dialog id="view-dialog" class="confirm-dialog wide-dialog">
+    <div class="row spread"><h3 id="vd-title" style="margin:0"></h3><button type="button" class="secondary small" id="vd-close" data-i18n="close"></button></div>
+    <div class="pm-blockly pm-blockly-view" id="vd-blocks"></div>
+    <details style="margin-top:8px" open><summary class="muted" data-i18n="pm_show_python"></summary><pre class="code-view" id="vd-code"></pre></details>
+  </dialog>
+  <dialog id="events-dialog" class="confirm-dialog wide-dialog">
+    <div class="row spread"><h3 id="ev-title" style="margin:0"></h3><button type="button" class="secondary small" id="ev-close" data-i18n="close"></button></div>
+    <div id="ev-list"></div>
+  </dialog>
+  <script>
+    const id = Number(new URLSearchParams(location.search).get('id'));
+    const PG = PROBLEM_GAMES;
+    let ov = null;
+    let tab = 'progress';
+    let roomShown = PG.games[0].id;
+    const tr = (x) => (x && (x[LANG] || (LANG === 'tr' && x.en) || x.ru)) || '';
+    const gameTitle = (gid) => tr((PG.games.find((g) => g.id === gid) || {}).title);
+    const keyOf = (taskId) => ((ov.tasks.find((x) => x.id === taskId) || {}).key);
+    const keyTitle = (key) => (PG.problems[key] ? `${gameTitle(PG.problems[key].game)} ${PG.problems[key].n}. ${tr(PG.problems[key].title)}` : '—');
+    const link = (c) => pageUrl('problem.html?code=' + encodeURIComponent(c));
+    const copy = (text, btn) => navigator.clipboard.writeText(text).then(() => { btn.textContent = t('copied'); setTimeout(() => { btn.textContent = t('copy'); }, 1500); });
+
+    function stageOf(st) {
+      if (!st.taskId) return 1;
+      const s = st.solutions[st.taskId];
+      return s && s.solvedAt ? 3 : 2;
+    }
+
+    function showHeader() {
+      document.getElementById('heading').textContent = ov.title;
+      document.title = ov.title + ' — AI Marker';
+      document.getElementById('code').textContent = ov.code;
+      const a = document.getElementById('link');
+      a.textContent = a.href = link(ov.code);
+      document.getElementById('toggle').textContent = t(ov.isOpen ? 'cw_close_btn' : 'cw_open_btn');
+      if (document.activeElement !== document.getElementById('brief') && !briefDirty) document.getElementById('brief').value = ov.brief || '';
+      if (document.activeElement !== document.getElementById('bonus')) document.getElementById('bonus').value = ov.bonus;
+      showWatch();
+    }
+    let briefDirty = false;
+    document.getElementById('brief').addEventListener('input', () => { briefDirty = true; });
+    document.getElementById('save-brief').addEventListener('click', async () => {
+      const msg = document.getElementById('brief-msg');
+      try {
+        await rpc('problem_set_brief', { p_id: id, p_brief: document.getElementById('brief').value });
+        briefDirty = false; msg.className = 'ok small'; msg.textContent = t('saved');
+      } catch (err) { msg.className = 'error small'; msg.textContent = err.message; }
+    });
+    document.getElementById('toggle').addEventListener('click', async () => {
+      try { const r = await rpc('set_classwork_open', { p_id: id, p_open: !ov.isOpen }); ov.isOpen = r.isOpen; showHeader(); } catch (err) { showPageError(err); }
+    });
+    document.getElementById('copy-code').addEventListener('click', (e) => copy(ov.code, e.target));
+    document.getElementById('copy-link').addEventListener('click', (e) => copy(link(ov.code), e.target));
+
+    // ---------- контроль ----------
+    let watchDirty = false;
+    function showWatch() {
+      document.getElementById('watch-panel').classList.toggle('on', !!ov.watch);
+      if (watchDirty) return;
+      const on = document.getElementById('w-on');
+      on.checked = !!ov.watch;
+      for (const [elId, key] of [['w-leaves', 'maxLeaves'], ['w-paste', 'pasteLimit']]) {
+        const box = document.getElementById(elId);
+        if (document.activeElement !== box) box.value = ov[key] ?? '';
+        box.disabled = !on.checked;
+      }
+    }
+    ['w-leaves', 'w-paste'].forEach((elId) => document.getElementById(elId).addEventListener('input', () => { watchDirty = true; }));
+    document.getElementById('w-on').addEventListener('change', (e) => {
+      watchDirty = true;
+      document.getElementById('w-leaves').disabled = document.getElementById('w-paste').disabled = !e.target.checked;
+    });
+    document.getElementById('w-save').addEventListener('click', async () => {
+      const msg = document.getElementById('w-msg');
+      const num = (elId) => { const v = document.getElementById(elId).value.trim(); return v === '' ? null : Math.round(Number(v)); };
+      try {
+        const res = await rpc('set_classwork_watch', { p_id: id, p_watch: document.getElementById('w-on').checked, p_max_leaves: num('w-leaves'), p_paste_limit: num('w-paste') });
+        watchDirty = false; Object.assign(ov, res); showWatch();
+        msg.className = 'ok small'; msg.textContent = t('saved');
+      } catch (err) { msg.className = 'error small'; msg.textContent = err.message; }
+    });
+    document.getElementById('bonus-save').addEventListener('click', async () => {
+      const msg = document.getElementById('bonus-msg');
+      try {
+        ov = await rpc('problem_set_bonus', { p_id: id, p_bonus: Math.round(Number(document.getElementById('bonus').value) || 0) });
+        msg.className = 'ok small'; msg.textContent = t('saved'); render();
+      } catch (err) { msg.className = 'error small'; msg.textContent = err.message; }
+    });
+
+    // ---------- игры ----------
+    function renderBoard() {
+      document.getElementById('board').replaceChildren(el('div', { class: 'pm-board' }, ov.board.map((b) => el('div', { class: 'pm-board-row' },
+        el('span', {}, (b.place === 1 ? '🏆 ' : b.place ? '🏁 ' : '') + gameTitle(b.room)),
+        el('span', { class: 'bar' }, el('span', { style: `width:${Math.round((100 * b.solved) / b.total)}%` })),
+        el('span', { class: 'muted small' }, `${b.solved}/${b.total} · ${t('cw_students')}: ${b.members}` +
+          (b.place ? ` · ${t('pm_place').replace('{n}', b.place)} · ${fmtTime(b.finishedAt)}` : ''))))));
+    }
+
+    // ---------- ученики ----------
+    function renderProgress() {
+      const box = document.getElementById('tab-progress');
+      if (!ov.students.length) { box.replaceChildren(el('p', { class: 'muted' }, t('pmt_no_students'))); return; }
+      const winner = ov.board.find((b) => b.place === 1);
+      const rows = ov.students.map((st) => {
+        const stage = stageOf(st);
+        const key = keyOf(st.taskId);
+        const sol = st.taskId && st.solutions[st.taskId];
+        const others = Object.entries(st.solutions).filter(([tid, s]) => Number(tid) !== st.taskId && s.solvedAt).length;
+        const sel = el('select', { class: 'small', title: t('pmt_reassign') }, el('option', { value: '' }, t('pmt_back_stage1')),
+          ov.tasks.map((x) => el('option', { value: x.id, selected: x.id === st.taskId }, keyTitle(x.key))));
+        sel.addEventListener('change', async () => {
+          try { await rpc('problem_assign', { p_student_id: st.id, p_task_id: sel.value ? Number(sel.value) : null }); load(); } catch (err) { showPageError(err); }
+        });
+        const marks = [];
+        if (st.locked) marks.push(el('span', { class: 'badge locked' }, '🔒'));
+        if (st.leaves) marks.push(el('span', { class: 'badge away', title: t('cww_leaves_hint') }, '🚪 ' + st.leaves));
+        if (st.pastes) marks.push(el('span', { class: 'badge flag', title: t('cww_paste_hint') }, '📋 ' + st.pastes));
+        return el('tr', {},
+          el('td', {}, el('b', {}, st.name), el('div', { class: 'muted small' }, `${t('pmt_exps')}: ${(st.sandbox || []).length}/${PM_SANDBOX.length}`)),
+          el('td', { class: 'center' }, el('span', { class: 'badge ' + (stage === 3 ? 'published' : '') }, `${stage} · ${t('pm_step' + stage)}`)),
+          el('td', {}, key ? keyTitle(key) : el('span', { class: 'muted' }, '—'), el('div', {}, sel)),
+          el('td', { class: 'center' }, sol && sol.total ? `${sol.passed}/${sol.total}` : '—',
+            sol && sol.checks ? el('div', { class: 'muted small' }, t('pmt_checks').replace('{n}', sol.checks)) : null,
+            others ? el('div', { class: 'muted small' }, `+${others} ${t('pmt_solved_by_team')}`) : null,
+            sol ? el('button', { type: 'button', class: 'secondary small', onclick: () => showSolution(st, st.taskId) }, t('pmt_view')) : null),
+          el('td', { class: 'center' }, `💬 ${st.messages} · ❤ ${st.likes}`),
+          el('td', { class: 'center' }, winner && st.room === winner.room ? '+' + ov.bonus : '—'),
+          el('td', { class: 'center' }, el('span', { class: 'row', style: 'justify-content:center;gap:4px' }, marks.length ? marks : el('span', { class: 'muted' }, '✓'),
+            st.locked ? el('button', { type: 'button', class: 'small', onclick: async () => {
+              try { await rpc('classwork_unlock_student', { p_student_id: st.id }); load(); } catch (err) { showPageError(err); }
+            } }, t('cww_unlock')) : null,
+            el('button', { type: 'button', class: 'secondary small', title: t('cww_events'), onclick: () => showEvents(st) }, '⋯'),
+            el('button', { type: 'button', class: 'danger small', title: t('remove'), onclick: async () => {
+              if (!confirm(t('pmt_delete_student_q').replace('{n}', st.name))) return;
+              try { await rpc('delete_classwork_student', { p_student_id: st.id }); load(); } catch (err) { showPageError(err); }
+            } }, '✕'))));
+      });
+      box.replaceChildren(el('div', { class: 'table-scroll' }, el('table', {},
+        el('thead', {}, el('tr', {}, el('th', {}, t('cw_students')), el('th', { class: 'center' }, t('pmt_col_stage')), el('th', {}, t('pmt_col_problem')),
+          el('th', { class: 'center' }, t('pmt_col_tests')), el('th', { class: 'center' }, t('pmt_col_chat')), el('th', { class: 'center' }, t('pmt_bonus_col')),
+          el('th', { class: 'center' }, t('cww_col')))),
+        el('tbody', {}, rows))));
+    }
+
+    async function showSolution(st, taskId) {
+      try {
+        const s = await rpc('problem_solution', { p_student_id: st.id, p_task_id: taskId });
+        if (!s) return;
+        viewBlocks(`${st.name}: ${keyTitle(keyOf(taskId))}`, keyOf(taskId), s.blocks, s.code);
+      } catch (err) { showPageError(err); }
+    }
+
+    async function viewBlocks(title, key, blocks, code) {
+      const dlg = document.getElementById('view-dialog');
+      document.getElementById('vd-title').textContent = title;
+      const host = document.getElementById('vd-blocks');
+      host.replaceChildren();
+      document.getElementById('vd-code').textContent = code || '';
+      dlg.showModal();
+      try {
+        await ProblemBlocks.load();
+        const v = ProblemBlocks.mount(host, PG.problems[key], { state: blocks, readOnly: true });
+        if (!code) document.getElementById('vd-code').textContent = v.code();
+        const close = () => { v.dispose(); dlg.removeEventListener('close', close); };
+        dlg.addEventListener('close', close);
+      } catch (err) { host.replaceChildren(el('p', { class: 'error' }, err.message)); }
+    }
+    document.getElementById('vd-close').addEventListener('click', () => document.getElementById('view-dialog').close());
+
+    async function showEvents(st) {
+      const dlg = document.getElementById('events-dialog');
+      document.getElementById('ev-title').textContent = t('cww_events') + ' — ' + st.name;
+      const list = document.getElementById('ev-list');
+      list.replaceChildren(el('p', { class: 'muted' }, '…'));
+      dlg.showModal();
+      try {
+        const evs = await rpc('classwork_student_events', { p_student_id: st.id });
+        if (!evs.length) { list.replaceChildren(el('p', { class: 'muted' }, t('cww_no_events'))); return; }
+        list.replaceChildren(el('ul', { class: 'cw-tests' }, evs.map((ev) => {
+          const d = ev.detail || {};
+          let text = t('cww_ev_' + ev.type);
+          if (ev.type === 'return' && d.awayMs != null) text += ' · ' + fmtDuration(d.awayMs);
+          if (ev.type === 'paste') text = t(d.blocked ? 'cww_ev_paste_blocked' : 'cww_ev_paste').replace('{n}', d.length) + (d.hash ? ' · ' + t('cww_ev_hash') : '');
+          return el('li', { class: ev.type === 'lock' || d.blocked ? 'error' : '' }, el('span', { class: 'muted small' }, fmtTime(ev.at) + ' '), text,
+            d.snippet ? el('pre', { class: 'code-view small' }, d.snippet) : null);
+        })));
+      } catch (err) { list.replaceChildren(el('p', { class: 'error' }, err.message)); }
+    }
+    document.getElementById('ev-close').addEventListener('click', () => document.getElementById('events-dialog').close());
+
+    // ---------- опросник ----------
+    function renderReflect() {
+      const box = document.getElementById('tab-reflect');
+      const done = ov.students.filter((s) => s.reflection);
+      if (!done.length) { box.replaceChildren(el('p', { class: 'muted' }, t('pmt_no_answers'))); return; }
+      const topics = PM_TOPICS.map((k) => {
+        const vals = done.map((s) => Number(((s.reflection || {}).rate || {})[k])).filter((v) => v >= 1 && v <= 5);
+        const avg = vals.length ? vals.reduce((a, b) => a + b, 0) / vals.length : 0;
+        const dist = [1, 2, 3, 4, 5].map((v) => vals.filter((x) => x === v).length);
+        return el('div', { class: 'pm-board-row' },
+          el('span', {}, t('pm_topic_' + k)),
+          el('span', { class: 'bar' + (avg < 3 ? ' low' : '') }, el('span', { style: `width:${(avg / 5) * 100}%` })),
+          el('span', { class: 'muted small' }, `${t('pmt_avg')}: ${avg.toFixed(1)} · ` + dist.map((n, i) => `${i + 1}: ${n}`).join('  ')));
+      });
+      const answers = done.map((s) => {
+        const r = s.reflection || {};
+        const line = (k) => (r[k] ? el('p', { style: 'margin:4px 0' }, el('span', { class: 'muted small' }, t('pm_rf_' + (k === 'need_more' ? 'need_more' : k)) + ' '), r[k]) : null);
+        return el('div', { class: 'pm-answer' }, el('b', {}, s.name), line('clear'), line('unclear'), line('need_more'));
+      });
+      box.replaceChildren(el('h2', { style: 'margin-top:0' }, t('pmt_tab_reflect') + ` (${done.length})`), el('div', { class: 'pm-board' }, topics),
+        el('h3', {}, t('pmt_answers')), ...answers);
+    }
+
+    // ---------- команды и чат ----------
+    async function renderRooms() {
+      const box = document.getElementById('tab-rooms');
+      const pick = el('div', { class: 'row' }, PG.games.map((g) => el('button', { type: 'button', class: 'small' + (g.id === roomShown ? '' : ' secondary'),
+        onclick: () => { roomShown = g.id; renderRooms(); } }, tr(g.title))));
+      let r;
+      try { r = await rpc('problem_teacher_room', { p_id: id, p_room: roomShown }); } catch (err) { box.replaceChildren(pick, el('p', { class: 'error' }, err.message)); return; }
+      const g = PG.games.find((x) => x.id === roomShown);
+      const members = ov.students.filter((s) => s.room === roomShown);
+      const list = el('div', {}, g.problems.map((key) => {
+        const f = r.fixes[key];
+        const who = members.filter((s) => keyOf(s.taskId) === key).map((s) => s.name);
+        return el('div', { class: 'pm-prow' + (f ? ' ok' : '') }, el('span', { class: 'pm-pstate' }, f ? '✓' : '✗'),
+          el('span', {}, el('b', {}, `${PG.problems[key].n}. ${tr(PG.problems[key].title)}`), el('br'),
+            el('span', { class: 'muted small' }, (who.length ? t('pm_assigned').replace('{n}', who.join(', ')) : t('pm_nobody')) + (f ? ' · ' + t('pm_fixed_by').replace('{n}', f.by) : ''))));
+      }));
+      const screen = GameKit.stage({});
+      const fixes = {};
+      for (const [k, v] of Object.entries(r.fixes)) fixes[k] = v.code;
+      const chat = el('div', { class: 'pm-chat-list' }, r.messages.length ? r.messages.map((m) => el('div', { class: 'pm-msg' },
+        el('div', { class: 'row spread' }, el('span', { class: 'muted small' }, `${m.name} · ${fmtTime(m.at)} · ❤ ${m.likes}`),
+          el('button', { type: 'button', class: 'danger small', onclick: async () => {
+            if (!confirm(t('pmt_delete_msg_q'))) return;
+            try { await rpc('problem_delete_message', { p_message: m.id }); renderRooms(); } catch (err) { showPageError(err); }
+          } }, '✕')),
+        m.text ? el('div', {}, m.text) : null,
+        m.blocks ? el('button', { type: 'button', class: 'secondary small', onclick: () => viewBlocks(`${m.name}: ${keyTitle(m.key)}`, m.key, m.blocks) }, '🧩 ' + t('pm_view_solution').replace('{p}', keyTitle(m.key))) : null))
+        : el('p', { class: 'muted' }, t('pmt_room_empty')));
+      box.replaceChildren(pick, el('div', { class: 'pm-team-grid', style: 'margin-top:12px' },
+        el('div', {}, list, el('div', { class: 'row', style: 'margin:12px 0 8px' }, el('button', { type: 'button', class: 'small', onclick: () => screen.run(ProblemKit.gameCode(g, fixes)) }, '▶ ' + t('pm_team_play')),
+          el('span', { class: 'muted small' }, t('pm_team_game_hint'))), screen.node),
+        el('div', { class: 'pm-chat' }, el('b', {}, '💬 ' + t('pm_chat')), chat)));
+    }
+
+    // ---------- проблемы ----------
+    function renderProblems() {
+      const box = document.getElementById('tab-problems');
+      box.replaceChildren(...PG.games.map((g) => el('div', {},
+        el('h2', {}, tr(g.title)), el('p', { class: 'muted' }, tr(g.about)),
+        g.problems.map((key) => {
+          const p = PG.problems[key];
+          const tk = ov.tasks.find((x) => x.key === key);
+          let ref = null;
+          try { ref = tk && tk.reference ? JSON.parse(tk.reference) : null; } catch {}
+          return el('details', { class: 'pm-exp' },
+            el('summary', {}, el('b', {}, `${p.n}. ${tr(p.title)}`), el('span', { class: 'muted small' }, `  ${p.cls}.${p.method}() · ${t('pmt_tests_n').replace('{n}', tk ? tk.tests : 0)}`)),
+            el('p', {}, '🐞 ', tr(p.story)), el('p', {}, '🎯 ', tr(p.goal)), el('p', { class: 'muted small' }, '💡 ', tr(p.hint)),
+            el('ol', { class: 'muted small' }, (p.tests || []).map((x) => el('li', {}, tr(x)))),
+            ref ? el('div', { class: 'row' },
+              el('button', { type: 'button', class: 'secondary small', onclick: () => viewBlocks(t('pmt_reference') + ': ' + tr(p.title), key, ref.blocks, ref.py) }, '🧩 ' + t('pmt_reference')),
+              el('button', { type: 'button', class: 'secondary small', onclick: () => viewBlocks(t('pm_play_broken') + ': ' + tr(p.title), key, p.start) }, '🐞 ' + t('pmt_view'))) : null);
+        }))));
+    }
+
+    function render() {
+      showHeader();
+      renderBoard();
+      if (tab === 'progress') renderProgress();
+      if (tab === 'reflect') renderReflect();
+    }
+    function showTab(name) {
+      tab = name;
+      for (const b of document.querySelectorAll('.tab')) b.classList.toggle('active', b.dataset.tab === name);
+      for (const n of ['progress', 'reflect', 'rooms', 'problems']) document.getElementById('tab-' + n).hidden = n !== name;
+      if (name === 'rooms') renderRooms();
+      if (name === 'problems') renderProblems();
+      render();
+      history.replaceState(null, '', '#' + name);
+    }
+    for (const b of document.querySelectorAll('.tab')) b.addEventListener('click', () => showTab(b.dataset.tab));
+
+    async function load() {
+      try { ov = await rpc('problem_overview', { p_id: id }); render(); } catch (err) { showPageError(err); }
+    }
+    requireLogin().then(async () => {
+      await load();
+      const h = location.hash.slice(1);
+      showTab(['progress', 'reflect', 'rooms', 'problems'].includes(h) ? h : 'progress');
+      setInterval(() => { if (!document.hidden && !document.querySelector('dialog[open]')) load(); }, 10000);
+    }).catch(showPageError);
+  </script>
+</body>
+</html>

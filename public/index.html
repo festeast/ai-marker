@@ -76,7 +76,7 @@
     // Один код — экзамен или классная работа: если не нашли одно, пробуем другое.
     async function goByCode(code, classworkFirst, errBox) {
       const tryExam = () => rpc('exam_by_code', { p_code: code }).then(() => examLink(code));
-      const tryCw = () => rpc('classwork_by_code', { p_code: code }).then(() => pageUrl('classwork.html?code=' + encodeURIComponent(code)));
+      const tryCw = () => rpc('classwork_by_code', { p_code: code }).then((cw) => pageUrl((cw && cw.mode === 'problem' ? 'problem.html' : 'classwork.html') + '?code=' + encodeURIComponent(code)));
       const [first, second] = classworkFirst ? [tryCw, tryExam] : [tryExam, tryCw];
       try {
         location.href = await first();

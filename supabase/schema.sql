@@ -1991,7 +1991,7 @@ alter table public.classwork_solutions add column if not exists note text;
 -- при равенстве выше тот, кто раньше набрал свой результат.
 alter table public.classworks add column if not exists mode text not null default 'lesson';
 alter table public.classworks drop constraint if exists classworks_mode_check;
-alter table public.classworks add constraint classworks_mode_check check (mode in ('lesson', 'hackathon'));
+alter table public.classworks add constraint classworks_mode_check check (mode in ('lesson', 'hackathon', 'problem'));
 alter table public.classworks add column if not exists duration_min int;
 alter table public.classworks add column if not exists started_at timestamptz;
 alter table public.classworks add column if not exists ends_at timestamptz;
@@ -2125,7 +2125,8 @@ begin
 end $$;
 
 drop function if exists public.create_classwork(text, text);
--- p_mode: 'lesson' — обычная классная работа, 'hackathon' — хакатон (только условия, таймер, таблица лидеров).
+-- p_mode: 'lesson' — обычная классная работа, 'hackathon' — хакатон (только условия, таймер, таблица лидеров),
+-- 'problem' — «Решение проблемы»: 21 проблема из _problem_set() добавляется сразу, контроль учеников включён.
 create or replace function public.create_classwork(p_title text, p_class_name text default null, p_mode text default 'lesson')
 returns jsonb
 language plpgsql security definer set search_path = public as $$
@@ -2133,11 +2134,13 @@ declare c classworks;
 begin
   if auth.uid() is null then raise exception 'unauthorized'; end if;
   if coalesce(trim(p_title), '') = '' then raise exception 'title_required'; end if;
-  if coalesce(p_mode, 'lesson') not in ('lesson', 'hackathon') then raise exception 'invalid_mode'; end if;
-  insert into classworks (teacher_id, title, class_name, code, mode, duration_min)
+  if coalesce(p_mode, 'lesson') not in ('lesson', 'hackathon', 'problem') then raise exception 'invalid_mode'; end if;
+  insert into classworks (teacher_id, title, class_name, code, mode, duration_min, watch, max_leaves, paste_limit)
   values (auth.uid(), left(trim(p_title), 200), nullif(left(trim(coalesce(p_class_name, '')), 50), ''), _new_code(),
-          coalesce(p_mode, 'lesson'), case when p_mode = 'hackathon' then 90 end)
+          coalesce(p_mode, 'lesson'), case when p_mode = 'hackathon' then 90 end,
+          p_mode = 'problem', case when p_mode = 'problem' then 3 end, case when p_mode = 'problem' then 300 end)
   returning * into c;
+  if c.mode = 'problem' then perform _problem_fill(c.id); end if;
   return _classwork_json(c);
 end $$;
 
@@ -2430,6 +2433,17 @@ begin
   select * into c from classworks where id = s.classwork_id;
   if not c.is_open then raise exception 'classwork_closed'; end if;
   if s.locked_at is not null then raise exception 'attempt_locked'; end if;
+  if c.mode = 'problem' then
+    select * into t from classwork_tasks where id = p_task_id and classwork_id = s.classwork_id;
+    if not found then raise exception 'not_found'; end if;
+    -- Этап 2: только своя проблема. Этап 3 (своя решена): любая проблема своей игры — помочь команде.
+    if s.problem_task_id is null then raise exception 'problem_stage1'; end if;
+    if t.id <> s.problem_task_id and (
+         t.game->>'game' is distinct from (select x.game->>'game' from classwork_tasks x where x.id = s.problem_task_id)
+         or not exists (select 1 from classwork_solutions r where r.student_id = s.id and r.task_id = s.problem_task_id and r.solved_at is not null))
+    then raise exception 'problem_not_yours'; end if;
+    return t;
+  end if;
   if c.mode = 'hackathon' then
     if c.started_at is null then raise exception 'hackathon_not_started'; end if;
     -- 30 секунд запаса: программа ученика могла ещё выполняться, когда время вышло.
@@ -2854,3 +2868,430 @@ begin
   update classwork_students set locked_at = null where id = s.id;
   insert into classwork_events (student_id, type) values (s.id, 'unlock');
 end $$;
+
+-- ---------------------------------------------------------------------------------------------
+-- «Решение проблемы» (classworks.mode = 'problem'). 3 игры × 7 проблем (tools/problem/content.py →
+-- _problem_set() ниже). Проблема — «сломанный» метод класса игры; ученик чинит его блоками (Blockly).
+-- Этап 1: песочница Treasure Hunter и опросник-рефлексия (classwork_students.sandbox, reflection).
+-- Этап 2: после опросника ученику выпадает проблема (problem_task_id) — поровну по проблемам и играм;
+--         с одноклассником можно обменяться проблемами, если он согласен (problem_swaps).
+-- Этап 3: своя проблема решена → комната своей игры: чат, решения в блоках, лайки (problem_messages,
+--         problem_likes); можно чинить и другие проблемы своей игры. Игра собрана, когда все 7 проблем
+--         решены участниками комнаты; первая собранная игра даёт каждому участнику bonus_points.
+alter table public.classworks add column if not exists bonus_points int not null default 30;
+alter table public.classwork_students add column if not exists problem_task_id bigint references public.classwork_tasks(id) on delete set null;
+alter table public.classwork_students add column if not exists sandbox jsonb;
+alter table public.classwork_students add column if not exists reflection jsonb;
+alter table public.classwork_students add column if not exists reflected_at timestamptz;
+alter table public.classwork_solutions add column if not exists blocks jsonb;
+
+create table if not exists public.problem_messages (
+  id bigint generated always as identity primary key,
+  classwork_id bigint not null references public.classworks(id) on delete cascade,
+  room text not null,
+  student_id bigint not null references public.classwork_students(id) on delete cascade,
+  text text not null default '',
+  task_id bigint references public.classwork_tasks(id) on delete set null,
+  blocks jsonb,
+  code text,
+  created_at timestamptz not null default now()
+);
+create index if not exists problem_messages_room on public.problem_messages(classwork_id, room, id);
+create table if not exists public.problem_likes (
+  message_id bigint not null references public.problem_messages(id) on delete cascade,
+  student_id bigint not null references public.classwork_students(id) on delete cascade,
+  primary key (message_id, student_id)
+);
+create table if not exists public.problem_swaps (
+  id bigint generated always as identity primary key,
+  classwork_id bigint not null references public.classworks(id) on delete cascade,
+  from_id bigint not null references public.classwork_students(id) on delete cascade,
+  to_id bigint not null references public.classwork_students(id) on delete cascade,
+  status text not null default 'pending' check (status in ('pending', 'accepted', 'declined', 'cancelled')),
+  created_at timestamptz not null default now(),
+  answered_at timestamptz
+);
+create index if not exists problem_swaps_cw on public.problem_swaps(classwork_id, status);
+alter table public.problem_messages enable row level security;
+alter table public.problem_likes enable row level security;
+alter table public.problem_swaps enable row level security;
+
+-- 21 задача-проблема в классную работу (при создании и при «Обновить проблемы»).
+create or replace function public._problem_fill(p_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  insert into classwork_tasks (classwork_id, position, title, text, lang, kind, reference, tests, game, points)
+  select p_id, (x->>'n')::int + 10 * (array_position(array['td', 'rc', 'fm'], x->>'game') - 1), x->>'title', '', 'python', 'code',
+    x->>'reference', x->'tests', jsonb_build_object('key', x->>'key', 'game', x->>'game', 'deps', x->>'deps'), 100
+  from jsonb_array_elements(_problem_set()) x;
+end $$;
+revoke execute on function public._problem_fill(bigint) from public, anon, authenticated;
+
+create or replace function public._pm_room(p_task bigint) returns text
+language sql stable security definer set search_path = public as $$
+  select game->>'game' from classwork_tasks where id = p_task
+$$;
+revoke execute on function public._pm_room(bigint) from public, anon, authenticated;
+
+-- Решена ли своя проблема (этап 3).
+create or replace function public._pm_solved(s public.classwork_students) returns boolean
+language sql stable security definer set search_path = public as $$
+  select s.problem_task_id is not null and exists (select 1 from classwork_solutions r
+    where r.student_id = s.id and r.task_id = s.problem_task_id and r.solved_at is not null)
+$$;
+revoke execute on function public._pm_solved(public.classwork_students) from public, anon, authenticated;
+
+-- Таблица игр: сколько проблем решили участники комнаты и когда игра собрана целиком.
+create or replace function public._pm_board(p_id bigint) returns jsonb
+language sql stable security definer set search_path = public as $$
+  with tasks as (
+    select t.id, t.game->>'game' as room from classwork_tasks t where t.classwork_id = p_id
+  ), firsts as (
+    select tk.room, tk.id, min(r.solved_at) as at
+    from tasks tk
+    join classwork_solutions r on r.task_id = tk.id and r.solved_at is not null
+    join classwork_students st on st.id = r.student_id and _pm_room(st.problem_task_id) = tk.room
+    group by tk.room, tk.id
+  ), rooms as (
+    select tk.room, count(*) as total, count(f.at) as solved,
+      case when count(f.at) = count(*) then max(f.at) end as finished_at
+    from tasks tk left join firsts f on f.id = tk.id group by tk.room
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('room', room, 'total', total, 'solved', solved, 'finishedAt', finished_at,
+      'members', (select count(*) from classwork_students st where st.classwork_id = p_id and _pm_room(st.problem_task_id) = rooms.room),
+      'place', case when finished_at is not null then (select count(*) from rooms r2 where r2.finished_at is not null and r2.finished_at <= rooms.finished_at) end)
+    order by room), '[]'::jsonb)
+  from rooms
+$$;
+revoke execute on function public._pm_board(bigint) from public, anon, authenticated;
+
+-- Решения, из которых собирается игра комнаты: по каждой решённой проблеме — код того, кому она выпала
+-- (если он решил), иначе первого решившего из комнаты.
+create or replace function public._pm_fixes(p_id bigint, p_room text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_object_agg(key, jsonb_build_object('code', code, 'by', name)), '{}'::jsonb) from (
+    select distinct on (t.id) t.game->>'key' as key, r.code, st.name
+    from classwork_tasks t
+    join classwork_solutions r on r.task_id = t.id and r.solved_at is not null
+    join classwork_students st on st.id = r.student_id and _pm_room(st.problem_task_id) = p_room
+    where t.classwork_id = p_id and t.game->>'game' = p_room
+    order by t.id, (st.problem_task_id = t.id) desc, r.solved_at
+  ) z
+$$;
+revoke execute on function public._pm_fixes(bigint, text) from public, anon, authenticated;
+
+create or replace function public._pm_student(p_token uuid) returns public.classwork_students
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _cw_student(p_token);
+  c classworks;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  if c.mode <> 'problem' then raise exception 'invalid_request'; end if;
+  return s;
+end $$;
+revoke execute on function public._pm_student(uuid) from public, anon, authenticated;
+
+-- Ученик: всё для страницы problem.html.
+create or replace function public.problem_attempt(p_token uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  c classworks;
+  my_room text;
+  solved boolean;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  my_room := _pm_room(s.problem_task_id);
+  solved := _pm_solved(s);
+  return jsonb_build_object(
+    'title', c.title, 'isOpen', c.is_open, 'name', s.name, 'me', s.id, 'brief', c.brief, 'bonus', c.bonus_points,
+    'watch', c.watch, 'maxLeaves', c.max_leaves, 'pasteLimit', c.paste_limit, 'locked', s.locked_at is not null, 'now', now(),
+    'stage', case when s.problem_task_id is null then 1 when not solved then 2 else 3 end,
+    'sandbox', s.sandbox, 'reflected', s.reflected_at is not null,
+    'taskId', s.problem_task_id, 'room', my_room,
+    -- Задачи своей игры: тесты только у тех, что можно решать сейчас (своя; на этапе 3 — все своей игры).
+    'tasks', case when my_room is null then '[]'::jsonb else coalesce((select jsonb_agg(jsonb_build_object(
+        'id', t.id, 'key', t.game->>'key', 'deps', case when t.id = s.problem_task_id or solved then t.game->>'deps' end,
+        'tests', case when t.id = s.problem_task_id or solved then
+          (select jsonb_agg(jsonb_build_object('code', x->>'code', 'output', x->>'output') order by n)
+           from jsonb_array_elements(t.tests) with ordinality a(x, n)) end) order by t.position)
+      from classwork_tasks t where t.classwork_id = c.id and t.game->>'game' = my_room), '[]'::jsonb) end,
+    'solutions', coalesce((select jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
+        'code', r.code, 'blocks', r.blocks, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at, 'checks', r.checks)))
+      from classwork_solutions r where r.student_id = s.id), '{}'::jsonb),
+    -- Обмен проблемами (этап 2): одноклассники с выпавшей и ещё не решённой проблемой.
+    'classmates', case when s.problem_task_id is not null and not solved then coalesce((select jsonb_agg(jsonb_build_object(
+        'id', st.id, 'name', st.name, 'key', _t.game->>'key') order by st.name)
+      from classwork_students st join classwork_tasks _t on _t.id = st.problem_task_id
+      where st.classwork_id = c.id and st.id <> s.id and not _pm_solved(st)), '[]'::jsonb) else '[]'::jsonb end,
+    'swaps', coalesce((select jsonb_agg(jsonb_build_object('id', w.id, 'incoming', w.to_id = s.id,
+        'name', (select name from classwork_students where id = case when w.to_id = s.id then w.from_id else w.to_id end),
+        'key', (select t.game->>'key' from classwork_students x join classwork_tasks t on t.id = x.problem_task_id
+                where x.id = case when w.to_id = s.id then w.from_id else w.to_id end)) order by w.id)
+      from problem_swaps w where w.status = 'pending' and (w.from_id = s.id or w.to_id = s.id)), '[]'::jsonb));
+end $$;
+
+-- Этап 1: какие опыты в песочнице ученик отметил (список номеров).
+create or replace function public.problem_sandbox(p_token uuid, p_done jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare s classwork_students := _pm_student(p_token);
+begin
+  if jsonb_typeof(p_done) <> 'array' or jsonb_array_length(p_done) > 20 then raise exception 'invalid_request'; end if;
+  update classwork_students set sandbox = p_done where id = s.id;
+end $$;
+
+-- Этап 1 → 2: опросник-рефлексия. Сохраняет ответы и выдаёт проблему (если ещё нет): та, что выпадала
+-- реже всех, при равенстве — из игры, где меньше учеников, дальше случайно.
+create or replace function public.problem_reflect(p_token uuid, p_answers jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  c classworks;
+  pick bigint;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  if not c.is_open then raise exception 'classwork_closed'; end if;
+  if s.locked_at is not null then raise exception 'attempt_locked'; end if;
+  if jsonb_typeof(p_answers) <> 'object' or length(p_answers::text) > 8000 then raise exception 'invalid_request'; end if;
+  update classwork_students set reflection = p_answers, reflected_at = coalesce(reflected_at, now()) where id = s.id;
+  if s.problem_task_id is null then
+    perform pg_advisory_xact_lock(c.id);
+    select t.id into pick from classwork_tasks t
+    where t.classwork_id = c.id
+    order by (select count(*) from classwork_students x where x.problem_task_id = t.id),
+             (select count(*) from classwork_students x join classwork_tasks y on y.id = x.problem_task_id
+              where x.classwork_id = c.id and y.game->>'game' = t.game->>'game'),
+             random()
+    limit 1;
+    if pick is null then raise exception 'no_questions'; end if;
+    update classwork_students set problem_task_id = pick where id = s.id;
+  end if;
+  return problem_attempt(p_token);
+end $$;
+
+-- Сохранить блоки и код (без проверки). Проверка — общая classwork_check.
+create or replace function public.problem_save(p_token uuid, p_task_id bigint, p_code text, p_blocks jsonb) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  t classwork_tasks := _cw_task_for(s, p_task_id);
+begin
+  if length(coalesce(p_blocks::text, '')) > 200000 then raise exception 'invalid_request'; end if;
+  insert into classwork_solutions (student_id, task_id, code, blocks, updated_at)
+  values (s.id, t.id, left(coalesce(p_code, ''), 50000), p_blocks, now())
+  on conflict (student_id, task_id) do update set code = excluded.code, blocks = excluded.blocks, updated_at = excluded.updated_at;
+end $$;
+
+-- Обмен проблемами: предложить (p_to — id одноклассника), ответить, отменить.
+create or replace function public.problem_swap_request(p_token uuid, p_to bigint) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  o classwork_students;
+begin
+  if s.locked_at is not null then raise exception 'attempt_locked'; end if;
+  select * into o from classwork_students where id = p_to and classwork_id = s.classwork_id and id <> s.id;
+  if not found then raise exception 'not_found'; end if;
+  if s.problem_task_id is null or o.problem_task_id is null or _pm_solved(s) or _pm_solved(o) then raise exception 'swap_not_allowed'; end if;
+  if exists (select 1 from problem_swaps where status = 'pending' and from_id = s.id) then raise exception 'swap_pending'; end if;
+  insert into problem_swaps (classwork_id, from_id, to_id) values (s.classwork_id, s.id, o.id);
+  return problem_attempt(p_token);
+end $$;
+
+create or replace function public.problem_swap_answer(p_token uuid, p_swap bigint, p_accept boolean) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  w problem_swaps;
+  a classwork_students;
+begin
+  select * into w from problem_swaps where id = p_swap and status = 'pending' and (to_id = s.id or from_id = s.id) for update;
+  if not found then raise exception 'not_found'; end if;
+  if w.from_id = s.id then
+    update problem_swaps set status = 'cancelled', answered_at = now() where id = w.id;
+    return problem_attempt(p_token);
+  end if;
+  if not coalesce(p_accept, false) then
+    update problem_swaps set status = 'declined', answered_at = now() where id = w.id;
+    return problem_attempt(p_token);
+  end if;
+  select * into a from classwork_students where id = w.from_id;
+  if _pm_solved(s) or _pm_solved(a) or s.problem_task_id is null or a.problem_task_id is null then
+    update problem_swaps set status = 'cancelled', answered_at = now() where id = w.id;
+    raise exception 'swap_not_allowed';
+  end if;
+  update classwork_students set problem_task_id = a.problem_task_id where id = s.id;
+  update classwork_students set problem_task_id = s.problem_task_id where id = a.id;
+  update problem_swaps set status = 'accepted', answered_at = now() where id = w.id;
+  update problem_swaps set status = 'cancelled', answered_at = now()
+  where status = 'pending' and id <> w.id and (from_id in (s.id, a.id) or to_id in (s.id, a.id));
+  return problem_attempt(p_token);
+end $$;
+
+-- Этап 3: комната своей игры. p_after — id последнего полученного сообщения (новые после него).
+create or replace function public.problem_room(p_token uuid, p_after bigint default 0) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  my_room text := _pm_room(s.problem_task_id);
+begin
+  if not _pm_solved(s) then raise exception 'problem_not_solved'; end if;
+  return jsonb_build_object('room', my_room, 'now', now(),
+    'members', (select coalesce(jsonb_agg(jsonb_build_object('id', st.id, 'name', st.name, 'key', t.game->>'key',
+        'solved', _pm_solved(st)) order by t.position, st.name), '[]'::jsonb)
+      from classwork_students st join classwork_tasks t on t.id = st.problem_task_id
+      where st.classwork_id = s.classwork_id and t.game->>'game' = my_room),
+    'fixes', _pm_fixes(s.classwork_id, my_room),
+    'board', _pm_board(s.classwork_id),
+    'messages', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', m.id, 'name', st.name, 'mine', m.student_id = s.id,
+        'text', m.text, 'key', t.game->>'key', 'blocks', m.blocks, 'at', m.created_at,
+        'likes', (select count(*) from problem_likes l where l.message_id = m.id),
+        'liked', exists (select 1 from problem_likes l where l.message_id = m.id and l.student_id = s.id))) order by m.id), '[]'::jsonb)
+      from (select * from problem_messages where classwork_id = s.classwork_id and problem_messages.room = my_room
+            and id > coalesce(p_after, 0) order by id desc limit 200) m
+      join classwork_students st on st.id = m.student_id
+      left join classwork_tasks t on t.id = m.task_id),
+    -- Лайки меняются и у старых сообщений: отдельно счётчики последних 200.
+    'likes', (select coalesce(jsonb_object_agg(m.id::text, jsonb_build_array(
+        (select count(*) from problem_likes l where l.message_id = m.id),
+        exists (select 1 from problem_likes l where l.message_id = m.id and l.student_id = s.id))), '{}'::jsonb)
+      from (select id from problem_messages where classwork_id = s.classwork_id and problem_messages.room = my_room order by id desc limit 200) m));
+end $$;
+
+-- Сообщение в комнату. p_task — поделиться своим решением этой проблемы (блоки и код прикладываются).
+create or replace function public.problem_post(p_token uuid, p_text text, p_task bigint default null) returns bigint
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  my_room text := _pm_room(s.problem_task_id);
+  sol classwork_solutions;
+  mid bigint;
+begin
+  if s.locked_at is not null then raise exception 'attempt_locked'; end if;
+  if not _pm_solved(s) then raise exception 'problem_not_solved'; end if;
+  if coalesce(trim(p_text), '') = '' and p_task is null then raise exception 'invalid_request'; end if;
+  if exists (select 1 from problem_messages where student_id = s.id and created_at > now() - interval '2 seconds') then
+    raise exception 'too_fast';
+  end if;
+  if p_task is not null then
+    select r.* into sol from classwork_solutions r join classwork_tasks t on t.id = r.task_id
+    where r.student_id = s.id and r.task_id = p_task and t.game->>'game' = my_room;
+    if not found then raise exception 'not_found'; end if;
+  end if;
+  insert into problem_messages (classwork_id, room, student_id, text, task_id, blocks, code)
+  values (s.classwork_id, my_room, s.id, left(coalesce(trim(p_text), ''), 500), p_task, sol.blocks, sol.code)
+  returning id into mid;
+  return mid;
+end $$;
+
+-- Лайк / снять лайк. Своё сообщение лайкнуть нельзя.
+create or replace function public.problem_like(p_token uuid, p_message bigint) returns boolean
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  m problem_messages;
+begin
+  if not _pm_solved(s) then raise exception 'problem_not_solved'; end if;
+  select * into m from problem_messages where id = p_message and classwork_id = s.classwork_id and room = _pm_room(s.problem_task_id);
+  if not found then raise exception 'not_found'; end if;
+  if m.student_id = s.id then raise exception 'invalid_request'; end if;
+  if exists (select 1 from problem_likes where message_id = m.id and student_id = s.id) then
+    delete from problem_likes where message_id = m.id and student_id = s.id;
+    return false;
+  end if;
+  insert into problem_likes (message_id, student_id) values (m.id, s.id);
+  return true;
+end $$;
+
+-- Учитель: всё о классной работе «Решение проблемы».
+create or replace function public.problem_overview(p_id bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare c classworks := _own_classwork(p_id);
+begin
+  if c.mode <> 'problem' then raise exception 'invalid_request'; end if;
+  return _classwork_json(c) || jsonb_build_object('bonus', c.bonus_points,
+    'tasks', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'key', t.game->>'key', 'reference', t.reference,
+        'tests', jsonb_array_length(t.tests)) order by t.position), '[]'::jsonb) from classwork_tasks t where t.classwork_id = c.id),
+    'board', _pm_board(c.id),
+    'students', (select coalesce(jsonb_agg(jsonb_build_object('id', st.id, 'name', st.name, 'joinedAt', st.joined_at, 'lastSeen', st.last_seen,
+        'taskId', st.problem_task_id, 'room', _pm_room(st.problem_task_id), 'sandbox', st.sandbox,
+        'reflection', st.reflection, 'reflectedAt', st.reflected_at, 'locked', st.locked_at is not null,
+        'leaves', (select count(*) from classwork_events e where e.student_id = st.id and e.type = 'leave'),
+        'pastes', (select count(*) from classwork_events e where e.student_id = st.id and e.type = 'paste'),
+        'likes', (select count(*) from problem_likes l join problem_messages m on m.id = l.message_id where m.student_id = st.id),
+        'messages', (select count(*) from problem_messages m where m.student_id = st.id),
+        'solutions', (select coalesce(jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
+            'passed', r.passed, 'total', r.total, 'checks', r.checks, 'solvedAt', r.solved_at))), '{}'::jsonb)
+          from classwork_solutions r where r.student_id = st.id)) order by st.joined_at), '[]'::jsonb)
+      from classwork_students st where st.classwork_id = c.id));
+end $$;
+
+-- Учитель: блоки и код ученика по проблеме.
+create or replace function public.problem_solution(p_student_id bigint, p_task_id bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare r classwork_solutions;
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  select x.* into r from classwork_solutions x join classwork_students st on st.id = x.student_id
+    join classworks c on c.id = st.classwork_id
+  where x.student_id = p_student_id and x.task_id = p_task_id and c.teacher_id = auth.uid();
+  if not found then return null; end if;
+  return jsonb_build_object('code', r.code, 'blocks', r.blocks, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at);
+end $$;
+
+-- Учитель: сообщения комнаты (последние 300) и удаление сообщения.
+create or replace function public.problem_teacher_room(p_id bigint, p_room text) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare c classworks := _own_classwork(p_id);
+begin
+  return jsonb_build_object('fixes', _pm_fixes(c.id, p_room),
+    'messages', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', m.id, 'name', st.name, 'text', m.text,
+        'key', t.game->>'key', 'blocks', m.blocks, 'at', m.created_at,
+        'likes', (select count(*) from problem_likes l where l.message_id = m.id))) order by m.id), '[]'::jsonb)
+      from (select * from problem_messages where classwork_id = c.id and room = p_room order by id desc limit 300) m
+      join classwork_students st on st.id = m.student_id left join classwork_tasks t on t.id = m.task_id));
+end $$;
+
+create or replace function public.problem_delete_message(p_message bigint) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  delete from problem_messages m using classworks c
+  where m.id = p_message and c.id = m.classwork_id and c.teacher_id = auth.uid();
+  if not found then raise exception 'not_found'; end if;
+end $$;
+
+-- Учитель: экстра-баллы первой собранной игре; выдать проблему ученику вручную (p_task null — вернуть на этап 1).
+create or replace function public.problem_set_bonus(p_id bigint, p_bonus int) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare c classworks := _own_classwork(p_id);
+begin
+  if p_bonus is null or p_bonus < 0 or p_bonus > 1000 then raise exception 'invalid_request'; end if;
+  update classworks set bonus_points = p_bonus where id = c.id;
+  return problem_overview(p_id);
+end $$;
+
+create or replace function public.problem_assign(p_student_id bigint, p_task_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+declare st classwork_students;
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  select x.* into st from classwork_students x join classworks c on c.id = x.classwork_id
+  where x.id = p_student_id and c.teacher_id = auth.uid() and c.mode = 'problem';
+  if not found then raise exception 'not_found'; end if;
+  if p_task_id is not null and not exists (select 1 from classwork_tasks where id = p_task_id and classwork_id = st.classwork_id) then
+    raise exception 'not_found';
+  end if;
+  update classwork_students set problem_task_id = p_task_id where id = st.id;
+  update problem_swaps set status = 'cancelled', answered_at = now()
+  where status = 'pending' and (from_id = st.id or to_id = st.id);
+end $$;
+
+-- @problem-set:begin (создано tools/problem/build.py — не править вручную)
+create or replace function public._problem_set() returns jsonb
+language sql immutable set search_path = public as $pset$
+  select $psetj$[{"key": "td1", "game": "td", "n": 1, "title": "Ровно хватает золота", "deps": "", "tests": [{"code": "p = Player(gold=50)\nprint(p.can_afford(30))", "output": "True", "visible": true}, {"code": "p = Player(gold=30)\nprint(p.can_afford(30))", "output": "True", "visible": true}, {"code": "p = Player(gold=20)\nprint(p.can_afford(30))", "output": "False", "visible": true}], "reference": "{\"py\": \"def can_afford(self, cost):\\n    return self.gold >= cost\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GTE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.gold\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"cost\"}}}}}}}}}}}]}}}"}, {"key": "td2", "game": "td", "n": 2, "title": "Здоровье в минус", "deps": "", "tests": [{"code": "e = Enemy(0, 0, hp=30)\ne.take_damage(10)\nprint(e.hp)", "output": "20", "visible": true}, {"code": "e = Enemy(0, 0, hp=30)\ne.take_damage(40)\nprint(e.hp)", "output": "0", "visible": true}, {"code": "e = Enemy(0, 0, hp=30)\ne.take_damage(10)\ne.take_damage(5)\nprint(e.hp)", "output": "15", "visible": true}, {"code": "e = Enemy(0, 0, hp=30)\ne.take_damage(25)\ne.take_damage(25)\nprint(e.hp)", "output": "0", "visible": true}], "reference": "{\"py\": \"def take_damage(self, amount):\\n    self.hp = self.hp - amount\\n    if self.hp < 0:\\n        self.hp = 0\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.hp\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"MINUS\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.hp\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"amount\"}}}}}}}, \"next\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"LT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.hp\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 0}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.hp\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 0}}}}}}}}}}}}}]}}}"}, {"key": "td3", "game": "td", "n": 3, "title": "Награда за врага", "deps": "", "tests": [{"code": "p = Player(gold=100)\np.earn(Enemy(0, 0, reward=5))\nprint(p.gold, p.kills)", "output": "105 1", "visible": true}, {"code": "p = Player(gold=100)\np.earn(Enemy(0, 0, reward=25))\nprint(p.gold, p.kills)", "output": "125 1", "visible": true}, {"code": "p = Player(gold=100)\np.earn(Enemy(0, 0, reward=5))\np.earn(Enemy(0, 0, reward=25))\nprint(p.gold, p.kills)", "output": "130 2", "visible": true}], "reference": "{\"py\": \"def earn(self, enemy):\\n    self.gold = self.gold + enemy.reward\\n    self.kills = self.kills + 1\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.gold\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"ADD\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.gold\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"enemy.reward\"}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.kills\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 1}}}}}}}}}}]}}}"}, {"key": "td4", "game": "td", "n": 4, "title": "Радиус башни", "deps": "", "tests": [{"code": "t = Tower(0, 0, radius=90)\nprint(t.in_range(Enemy(50, 0)))", "output": "True", "visible": true}, {"code": "t = Tower(0, 0, radius=90)\nprint(t.in_range(Enemy(90, 0)))", "output": "True", "visible": true}, {"code": "t = Tower(0, 0, radius=90)\nprint(t.in_range(Enemy(0, 200)))", "output": "False", "visible": true}, {"code": "t = Tower(0, 0, radius=90)\nprint(t.in_range(Enemy(60, 80)))", "output": "False", "visible": true}, {"code": "t = Tower(0, 0, radius=90)\nprint(t.in_range(Enemy(-60, -60)))", "output": "True", "visible": true}], "reference": "{\"py\": \"def in_range(self, enemy):\\n    return (enemy.x - self.x) ** 2 + (enemy.y - self.y) ** 2 <= self.radius ** 2\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"LTE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"ADD\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"POWER\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"MINUS\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"enemy.x\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.x\"}}}}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 2}}}}}}, \"B\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"POWER\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"MINUS\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"enemy.y\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.y\"}}}}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 2}}}}}}}}}, \"B\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"POWER\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.radius\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 2}}}}}}}}}}}}}}]}}}"}, {"key": "td5", "game": "td", "n": 5, "title": "Покупка в долг", "deps": "Player.can_afford = lambda self, cost: not (self.gold < cost)\n", "tests": [{"code": "p = Player(gold=100)\nprint(p.buy(Tower(0, 0, cost=30)), p.gold)", "output": "True 70", "visible": true}, {"code": "p = Player(gold=20)\nprint(p.buy(Tower(0, 0, cost=30)), p.gold)", "output": "False 20", "visible": true}, {"code": "p = Player(gold=30)\nprint(p.buy(Tower(0, 0, cost=30)), p.gold)", "output": "True 0", "visible": true}, {"code": "p = Player(gold=50)\na = p.buy(Tower(0, 0, cost=30))\nb = p.buy(Tower(0, 0, cost=30))\nprint(a, b, p.gold)", "output": "True False 20", "visible": true}], "reference": "{\"py\": \"def buy(self, tower):\\n    if self.can_afford(tower.cost):\\n        self.gold = self.gold - tower.cost\\n        return True\\n    return False\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"pm_call1\", \"fields\": {\"M\": \"can_afford\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self\"}}}, \"ARG0\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"tower.cost\"}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.gold\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"MINUS\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.gold\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"tower.cost\"}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_boolean\", \"fields\": {\"BOOL\": \"TRUE\"}}}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_boolean\", \"fields\": {\"BOOL\": \"FALSE\"}}}}}}}}}}]}}}"}, {"key": "td6", "game": "td", "n": 6, "title": "Выбор цели", "deps": "Tower.in_range = lambda self, e: (e.x - self.x) ** 2 + (e.y - self.y) ** 2 <= self.radius * self.radius\n", "tests": [{"code": "t = Tower(300, 100)\nr = t.choose_target([])\nprint(r.x if r else None)", "output": "None", "visible": true}, {"code": "t = Tower(300, 100)\nr = t.choose_target([Enemy(0, 100)])\nprint(r.x if r else None)", "output": "None", "visible": true}, {"code": "t = Tower(300, 100)\nr = t.choose_target([Enemy(250, 100), Enemy(320, 100)])\nprint(r.x if r else None)", "output": "320", "visible": true}, {"code": "t = Tower(300, 100)\nr = t.choose_target([Enemy(600, 100), Enemy(250, 100), Enemy(380, 100)])\nprint(r.x if r else None)", "output": "380", "visible": true}], "reference": "{\"py\": \"def choose_target(self, enemies):\\n    best = None\\n    for e in enemies:\\n        if self.in_range(e) and (best is None or e.x > best.x):\\n            best = e\\n    return best\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"variables_set\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_null\"}}}, \"next\": {\"block\": {\"type\": \"controls_forEach\", \"fields\": {\"VAR\": {\"id\": \"v_e\"}}, \"inputs\": {\"LIST\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"enemies\"}}}, \"DO\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_operation\", \"fields\": {\"OP\": \"AND\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_call1\", \"fields\": {\"M\": \"in_range\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self\"}}}, \"ARG0\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_e\"}}}}}}}, \"B\": {\"block\": {\"type\": \"logic_operation\", \"fields\": {\"OP\": \"OR\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"EQ\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}}}, \"B\": {\"block\": {\"type\": \"logic_null\"}}}}}, \"B\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_attr\", \"fields\": {\"A\": \"x\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_e\"}}}}}}}, \"B\": {\"block\": {\"type\": \"pm_attr\", \"fields\": {\"A\": \"x\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}}}}}}}}}}}}}}}, \"DO0\": {\"block\": {\"type\": \"variables_set\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_e\"}}}}}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}}}}}}}}}}}}]}, \"variables\": [{\"name\": \"best\", \"id\": \"v_best\"}, {\"name\": \"e\", \"id\": \"v_e\"}]}}"}, {"key": "td7", "game": "td", "n": 7, "title": "Ледяная башня", "deps": "def _td_take(self, amount):\n    self.hp = max(0, self.hp - amount)\nEnemy.take_damage = _td_take\n", "tests": [{"code": "e = Enemy(0, 0, hp=30, speed=40)\nIceTower(0, 0).hit(e)\nprint(e.hp, e.speed)", "output": "24 20.0", "visible": true}, {"code": "e = Enemy(0, 0, hp=30, speed=40)\nt = IceTower(0, 0)\nt.hit(e)\nt.hit(e)\nt.hit(e)\nprint(e.hp, e.speed)", "output": "12 10.0", "visible": true}, {"code": "e = Enemy(0, 0, hp=30, speed=8)\nIceTower(0, 0).hit(e)\nprint(e.hp, e.speed)", "output": "24 8", "visible": true}, {"code": "e = Enemy(0, 0, hp=30, speed=40)\nTower(0, 0).hit(e)\nprint(e.hp, e.speed)", "output": "20 40", "visible": true}], "reference": "{\"py\": \"def hit(self, enemy):\\n    enemy.take_damage(self.damage)\\n    if enemy.speed > 10:\\n        enemy.speed = enemy.speed / 2\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_do1\", \"fields\": {\"M\": \"take_damage\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"enemy\"}}}, \"ARG0\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.damage\"}}}}, \"next\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"enemy.speed\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 10}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"enemy.speed\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"DIVIDE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"enemy.speed\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 2}}}}}}}}}}}}}}}}]}}}"}, {"key": "rc1", "game": "rc", "n": 1, "title": "Едет без бензина", "deps": "", "tests": [{"code": "c = Car(\"a\", fuel=50)\nprint(c.has_fuel())", "output": "True", "visible": true}, {"code": "c = Car(\"a\", fuel=0)\nprint(c.has_fuel())", "output": "False", "visible": true}, {"code": "c = Car(\"a\", fuel=0.5)\nprint(c.has_fuel())", "output": "True", "visible": true}], "reference": "{\"py\": \"def has_fuel(self):\\n    return self.fuel > 0\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.fuel\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 0}}}}}}}}}}}]}}}"}, {"key": "rc2", "game": "rc", "n": 2, "title": "Быстрее максимума", "deps": "", "tests": [{"code": "c = Car(\"a\", power=20, max_speed=200)\nc.accelerate()\nprint(c.speed)", "output": "20", "visible": true}, {"code": "c = Car(\"a\", power=20, max_speed=200)\nfor i in range(10):\n    c.accelerate()\nprint(c.speed)", "output": "200", "visible": true}, {"code": "c = Car(\"a\", power=20, max_speed=200)\nfor i in range(15):\n    c.accelerate()\nprint(c.speed)", "output": "200", "visible": true}, {"code": "c = Car(\"a\", power=20, max_speed=200)\nc.speed = 190\nc.accelerate()\nprint(c.speed)", "output": "200", "visible": true}], "reference": "{\"py\": \"def accelerate(self):\\n    self.speed = self.speed + self.power\\n    if self.speed > self.max_speed:\\n        self.speed = self.max_speed\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.speed\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"ADD\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.speed\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.power\"}}}}}}}, \"next\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.speed\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.max_speed\"}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.speed\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.max_speed\"}}}}}}}}}}}}}]}}}"}, {"key": "rc3", "game": "rc", "n": 3, "title": "Тормоз назад", "deps": "", "tests": [{"code": "c = Car(\"a\")\nc.speed = 100\nc.brake()\nprint(c.speed)", "output": "70", "visible": true}, {"code": "c = Car(\"a\")\nc.speed = 20\nc.brake()\nprint(c.speed)", "output": "0", "visible": true}, {"code": "c = Car(\"a\")\nc.brake()\nprint(c.speed)", "output": "0", "visible": true}], "reference": "{\"py\": \"def brake(self):\\n    self.speed = self.speed - 30\\n    if self.speed < 0:\\n        self.speed = 0\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.speed\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"MINUS\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.speed\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 30}}}}}}}, \"next\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"LT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.speed\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 0}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.speed\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 0}}}}}}}}}}}}}]}}}"}, {"key": "rc4", "game": "rc", "n": 4, "title": "Круги не считаются", "deps": "", "tests": [{"code": "c = Car(\"a\")\nc.speed = 100\nc.move(Track(1000), 1)\nprint(c.distance, c.lap)", "output": "100 0", "visible": true}, {"code": "c = Car(\"a\")\nc.distance = 950\nc.speed = 100\nc.move(Track(1000), 1)\nprint(c.distance, c.lap)", "output": "50 1", "visible": true}, {"code": "c = Car(\"a\")\nc.distance = 900\nc.speed = 100\nc.move(Track(1000), 1)\nprint(c.distance, c.lap)", "output": "0 1", "visible": true}, {"code": "c = Car(\"a\")\nc.speed = 100\nc.move(Track(1000), 0.5)\nprint(c.distance, c.lap)", "output": "50.0 0", "visible": true}], "reference": "{\"py\": \"def move(self, track, dt):\\n    self.distance = self.distance + self.speed * dt\\n    if self.distance >= track.length:\\n        self.distance = self.distance - track.length\\n        self.lap = self.lap + 1\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.distance\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"ADD\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.distance\"}}}, \"B\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"MULTIPLY\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.speed\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"dt\"}}}}}}}}}}, \"next\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GTE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.distance\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"track.length\"}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.distance\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"MINUS\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.distance\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"track.length\"}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.lap\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 1}}}}}}}}}}}}}}}]}}}"}, {"key": "rc5", "game": "rc", "n": 5, "title": "Лишний круг", "deps": "", "tests": [{"code": "c = Car(\"a\")\nc.lap = 3\nprint(c.finished(Track(1000, 3)))", "output": "True", "visible": true}, {"code": "c = Car(\"a\")\nc.lap = 2\nprint(c.finished(Track(1000, 3)))", "output": "False", "visible": true}, {"code": "c = Car(\"a\")\nc.lap = 1\nprint(c.finished(Track(500, 1)))", "output": "True", "visible": true}], "reference": "{\"py\": \"def finished(self, track):\\n    return self.lap >= track.laps\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GTE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.lap\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"track.laps\"}}}}}}}}}}}]}}}"}, {"key": "rc6", "game": "rc", "n": 6, "title": "Кто лидирует?", "deps": "", "tests": [{"code": "a = Car(\"a\")\na.distance = 100\nb = Car(\"b\")\nb.distance = 300\nr = Race(Track(1000), [a, b]).leader()\nprint(r.name if r else None)", "output": "b", "visible": true}, {"code": "a = Car(\"a\")\na.lap = 1\nb = Car(\"b\")\nb.distance = 900\nr = Race(Track(1000), [b, a]).leader()\nprint(r.name if r else None)", "output": "a", "visible": true}, {"code": "r = Race(Track(1000), []).leader()\nprint(r.name if r else None)", "output": "None", "visible": true}, {"code": "a = Car(\"a\")\nb = Car(\"b\")\nb.lap = 2\nc = Car(\"c\")\nc.lap = 1\nc.distance = 999\nr = Race(Track(1000), [a, b, c]).leader()\nprint(r.name if r else None)", "output": "b", "visible": true}], "reference": "{\"py\": \"def leader(self):\\n    best = None\\n    for car in self.cars:\\n        if best is None or car.progress(self.track) > best.progress(self.track):\\n            best = car\\n    return best\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"variables_set\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_null\"}}}, \"next\": {\"block\": {\"type\": \"controls_forEach\", \"fields\": {\"VAR\": {\"id\": \"v_car\"}}, \"inputs\": {\"LIST\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.cars\"}}}, \"DO\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_operation\", \"fields\": {\"OP\": \"OR\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"EQ\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}}}, \"B\": {\"block\": {\"type\": \"logic_null\"}}}}}, \"B\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_call1\", \"fields\": {\"M\": \"progress\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_car\"}}}}, \"ARG0\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.track\"}}}}}}, \"B\": {\"block\": {\"type\": \"pm_call1\", \"fields\": {\"M\": \"progress\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}}}, \"ARG0\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.track\"}}}}}}}}}}}}, \"DO0\": {\"block\": {\"type\": \"variables_set\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_car\"}}}}}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_best\"}}}}}}}}}}}}}]}, \"variables\": [{\"name\": \"best\", \"id\": \"v_best\"}, {\"name\": \"car\", \"id\": \"v_car\"}]}}"}, {"key": "rc7", "game": "rc", "n": 7, "title": "Турбо не работает", "deps": "", "tests": [{"code": "c = TurboCar(\"t\")\nc.accelerate()\nprint(c.speed, c.turbo)", "output": "50 2", "visible": true}, {"code": "c = TurboCar(\"t\")\nfor i in range(4):\n    c.accelerate()\nprint(c.speed, c.turbo)", "output": "175 0", "visible": true}, {"code": "c = TurboCar(\"t\")\nfor i in range(12):\n    c.accelerate()\nprint(c.speed, c.turbo)", "output": "240 0", "visible": true}, {"code": "c = TurboCar(\"t\")\nc.turbo = 0\nc.accelerate()\nprint(c.speed, c.turbo)", "output": "25 0", "visible": true}], "reference": "{\"py\": \"def accelerate(self):\\n    if self.turbo > 0:\\n        self.speed = self.speed + self.power * 2\\n        self.turbo = self.turbo - 1\\n    else:\\n        self.speed = self.speed + self.power\\n    if self.speed > self.max_speed:\\n        self.speed = self.max_speed\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"controls_if\", \"extraState\": {\"hasElse\": true}, \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.turbo\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 0}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.speed\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"MULTIPLY\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.power\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 2}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.turbo\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": -1}}}}}}}}, \"ELSE\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.speed\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.power\"}}}}}}}, \"next\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.speed\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.max_speed\"}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.speed\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.max_speed\"}}}}}}}}}}}}}]}}}"}, {"key": "fm1", "game": "fm", "n": 1, "title": "Урожай на день позже", "deps": "", "tests": [{"code": "p = Plant(grow_time=3)\np.age = 3\nprint(p.is_ready())", "output": "True", "visible": true}, {"code": "p = Plant(grow_time=3)\np.age = 2\nprint(p.is_ready())", "output": "False", "visible": true}, {"code": "p = Plant(grow_time=3)\np.age = 5\nprint(p.is_ready())", "output": "True", "visible": true}], "reference": "{\"py\": \"def is_ready(self):\\n    return self.age >= self.grow_time\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GTE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.age\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.grow_time\"}}}}}}}}}}}]}}}"}, {"key": "fm2", "game": "fm", "n": 2, "title": "Перелив воды", "deps": "", "tests": [{"code": "p = Plant()\np.water_it(30)\nprint(p.water)", "output": "30", "visible": true}, {"code": "p = Plant()\np.water = 90\np.water_it(30)\nprint(p.water)", "output": "100", "visible": true}, {"code": "p = Plant()\np.water_it(40)\np.water_it(40)\np.water_it(40)\nprint(p.water)", "output": "100", "visible": true}], "reference": "{\"py\": \"def water_it(self, amount):\\n    self.water = self.water + amount\\n    if self.water > 100:\\n        self.water = 100\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.water\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"ADD\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.water\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"amount\"}}}}}}}, \"next\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GT\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.water\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 100}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_set\", \"fields\": {\"V\": \"self.water\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 100}}}}}}}}}}}}}]}}}"}, {"key": "fm3", "game": "fm", "n": 3, "title": "Растёт без воды", "deps": "", "tests": [{"code": "p = Plant()\np.water = 30\np.grow()\nprint(p.age, p.water)", "output": "1 20", "visible": true}, {"code": "p = Plant()\np.grow()\nprint(p.age, p.water)", "output": "0 0", "visible": true}, {"code": "p = Plant()\np.water = 25\np.grow()\np.grow()\np.grow()\nprint(p.age, p.water)", "output": "2 5", "visible": true}], "reference": "{\"py\": \"def grow(self):\\n    if self.water >= 10:\\n        self.age = self.age + 1\\n        self.water = self.water - 10\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GTE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.water\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 10}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.age\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 1}}}}, \"next\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.water\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": -10}}}}}}}}}}}}}]}}}"}, {"key": "fm4", "game": "fm", "n": 4, "title": "Продаём зелёное", "deps": "Plant.is_ready = lambda self: not (self.age < self.grow_time)\n", "tests": [{"code": "f = Farm(30)\np = Plant()\np.age = 3\nf.plants.append(p)\nprint(f.sell(p), f.coins, len(f.plants))", "output": "True 40 0", "visible": true}, {"code": "f = Farm(30)\np = Plant()\nf.plants.append(p)\nprint(f.sell(p), f.coins, len(f.plants))", "output": "False 30 1", "visible": true}, {"code": "f = Farm(30)\nt = Tree()\nt.fruits = 2\nf.plants.append(t)\nprint(f.sell(t), f.coins, len(f.plants))", "output": "True 42 0", "visible": true}], "reference": "{\"py\": \"def sell(self, plant):\\n    if plant.is_ready():\\n        self.coins = self.coins + plant.value()\\n        self.plants.remove(plant)\\n        return True\\n    return False\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"pm_call0\", \"fields\": {\"M\": \"is_ready\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"plant\"}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.coins\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"pm_call0\", \"fields\": {\"M\": \"value\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"plant\"}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_do1\", \"fields\": {\"M\": \"remove\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.plants\"}}}, \"ARG0\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"plant\"}}}}, \"next\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_boolean\", \"fields\": {\"BOOL\": \"TRUE\"}}}}}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"logic_boolean\", \"fields\": {\"BOOL\": \"FALSE\"}}}}}}}}}}]}}}"}, {"key": "fm5", "game": "fm", "n": 5, "title": "Растёт только одна грядка", "deps": "def _fm_grow(self):\n    if self.water >= 10:\n        self.age = self.age + 1\n        self.water = self.water - 10\nPlant.grow = _fm_grow\n", "tests": [{"code": "f = Farm()\nf.next_day()\nprint(f.day)", "output": "2", "visible": true}, {"code": "f = Farm()\nfor i in range(2):\n    p = Plant()\n    p.water = 30\n    f.plants.append(p)\nf.next_day()\nprint(f.day, [p.age for p in f.plants])", "output": "2 [1, 1]", "visible": true}, {"code": "f = Farm()\nfor w in [50, 0, 15]:\n    p = Plant()\n    p.water = w\n    f.plants.append(p)\nf.next_day()\nf.next_day()\nprint(f.day, [p.age for p in f.plants])", "output": "3 [2, 0, 1]", "visible": true}], "reference": "{\"py\": \"def next_day(self):\\n    self.day = self.day + 1\\n    for p in self.plants:\\n        p.grow()\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.day\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 1}}}}, \"next\": {\"block\": {\"type\": \"controls_forEach\", \"fields\": {\"VAR\": {\"id\": \"v_p\"}}, \"inputs\": {\"LIST\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.plants\"}}}, \"DO\": {\"block\": {\"type\": \"pm_do0\", \"fields\": {\"M\": \"grow\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_p\"}}}}}}}}}}}}}}]}, \"variables\": [{\"name\": \"p\", \"id\": \"v_p\"}]}}"}, {"key": "fm6", "game": "fm", "n": 6, "title": "Неверный счётчик Ready", "deps": "Plant.is_ready = lambda self: not (self.age < self.grow_time)\n", "tests": [{"code": "f = Farm()\nprint(f.ready_count())", "output": "0", "visible": true}, {"code": "f = Farm()\nfor a in [0, 3, 1]:\n    p = Plant()\n    p.age = a\n    f.plants.append(p)\nprint(f.ready_count())", "output": "1", "visible": true}, {"code": "f = Farm()\np = Plant()\np.age = 4\nt = Tree()\nt.fruits = 1\nf.plants = [p, t]\nprint(f.ready_count())", "output": "2", "visible": true}], "reference": "{\"py\": \"def ready_count(self):\\n    n = 0\\n    for p in self.plants:\\n        if p.is_ready():\\n            n = n + 1\\n    return n\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"variables_set\", \"fields\": {\"VAR\": {\"id\": \"v_n\"}}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 0}}}}, \"next\": {\"block\": {\"type\": \"controls_forEach\", \"fields\": {\"VAR\": {\"id\": \"v_p\"}}, \"inputs\": {\"LIST\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.plants\"}}}, \"DO\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"pm_call0\", \"fields\": {\"M\": \"is_ready\"}, \"inputs\": {\"OBJ\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_p\"}}}}}}}, \"DO0\": {\"block\": {\"type\": \"variables_set\", \"fields\": {\"VAR\": {\"id\": \"v_n\"}}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_arithmetic\", \"fields\": {\"OP\": \"ADD\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_n\"}}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 1}}}}}}}}}}}}}, \"next\": {\"block\": {\"type\": \"pm_return\", \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"variables_get\", \"fields\": {\"VAR\": {\"id\": \"v_n\"}}}}}}}}}}}}}]}, \"variables\": [{\"name\": \"n\", \"id\": \"v_n\"}, {\"name\": \"p\", \"id\": \"v_p\"}]}}"}, {"key": "fm7", "game": "fm", "n": 7, "title": "Яблоня без яблок", "deps": "def _fm_grow(self):\n    if self.water >= 10:\n        self.age = self.age + 1\n        self.water = self.water - 10\nPlant.grow = _fm_grow\n", "tests": [{"code": "t = Tree()\nt.water = 50\nt.grow()\nprint(t.age, t.water, t.fruits)", "output": "1 30 0", "visible": true}, {"code": "t = Tree()\nt.water = 10\nt.grow()\nprint(t.age, t.water, t.fruits)", "output": "0 10 0", "visible": true}, {"code": "t = Tree()\nt.water = 100\nfor i in range(5):\n    t.grow()\nprint(t.age, t.water, t.fruits)", "output": "5 0 2", "visible": true}, {"code": "p = Plant()\np.water = 30\np.grow()\nprint(p.age, p.water)", "output": "1 20", "visible": true}], "reference": "{\"py\": \"def grow(self):\\n    if self.water >= 20:\\n        self.age = self.age + 1\\n        self.water = self.water - 20\\n        if self.age >= self.grow_time:\\n            self.fruits = self.fruits + 1\\n\", \"blocks\": {\"blocks\": {\"languageVersion\": 0, \"blocks\": [{\"type\": \"pm_method\", \"x\": 20, \"y\": 20, \"deletable\": false, \"inputs\": {\"BODY\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GTE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.water\"}}}, \"B\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 20}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.age\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 1}}}}, \"next\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.water\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": -20}}}}, \"next\": {\"block\": {\"type\": \"controls_if\", \"inputs\": {\"IF0\": {\"block\": {\"type\": \"logic_compare\", \"fields\": {\"OP\": \"GTE\"}, \"inputs\": {\"A\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.age\"}}}, \"B\": {\"block\": {\"type\": \"pm_get\", \"fields\": {\"V\": \"self.grow_time\"}}}}}}, \"DO0\": {\"block\": {\"type\": \"pm_change\", \"fields\": {\"V\": \"self.fruits\"}, \"inputs\": {\"VALUE\": {\"block\": {\"type\": \"math_number\", \"fields\": {\"NUM\": 1}}}}}}}}}}}}}}}}}}]}}}"}]$psetj$::jsonb
+$pset$;
+revoke execute on function public._problem_set() from public, anon, authenticated;
+-- @problem-set:end

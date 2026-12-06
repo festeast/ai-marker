@@ -2889,6 +2889,13 @@ alter table public.classwork_students add column if not exists sandbox jsonb;
 alter table public.classwork_students add column if not exists reflection jsonb;
 alter table public.classwork_students add column if not exists reflected_at timestamptz;
 alter table public.classwork_solutions add column if not exists blocks jsonb;
+-- Этап 3: метод, написанный вручную на Python (из файла игры с пустыми методами), и его проверка.
+alter table public.classwork_solutions add column if not exists py_code text;
+alter table public.classwork_solutions add column if not exists py_passed int;
+alter table public.classwork_solutions add column if not exists py_total int;
+alter table public.classwork_solutions add column if not exists py_checks int not null default 0;
+alter table public.classwork_solutions add column if not exists py_solved_at timestamptz;
+alter table public.classwork_students add column if not exists py_file text;
 
 create table if not exists public.problem_messages (
   id bigint generated always as identity primary key,
@@ -2952,17 +2959,18 @@ language sql stable security definer set search_path = public as $$
   with tasks as (
     select t.id, t.game->>'game' as room from classwork_tasks t where t.classwork_id = p_id
   ), firsts as (
-    select tk.room, tk.id, min(r.solved_at) as at
+    select tk.room, tk.id, min(r.solved_at) as at, min(r.py_solved_at) as py_at
     from tasks tk
-    join classwork_solutions r on r.task_id = tk.id and r.solved_at is not null
+    join classwork_solutions r on r.task_id = tk.id and (r.solved_at is not null or r.py_solved_at is not null)
     join classwork_students st on st.id = r.student_id and _pm_room(st.problem_task_id) = tk.room
     group by tk.room, tk.id
   ), rooms as (
-    select tk.room, count(*) as total, count(f.at) as solved,
-      case when count(f.at) = count(*) then max(f.at) end as finished_at
+    -- Игра собрана, когда все проблемы комнаты написаны вручную на Python и прошли тесты.
+    select tk.room, count(*) as total, count(f.at) as blocks, count(f.py_at) as solved,
+      case when count(f.py_at) = count(*) then max(f.py_at) end as finished_at
     from tasks tk left join firsts f on f.id = tk.id group by tk.room
   )
-  select coalesce(jsonb_agg(jsonb_build_object('room', room, 'total', total, 'solved', solved, 'finishedAt', finished_at,
+  select coalesce(jsonb_agg(jsonb_build_object('room', room, 'total', total, 'solved', solved, 'blocks', blocks, 'finishedAt', finished_at,
       'members', (select count(*) from classwork_students st where st.classwork_id = p_id and _pm_room(st.problem_task_id) = rooms.room),
       'place', case when finished_at is not null then (select count(*) from rooms r2 where r2.finished_at is not null and r2.finished_at <= rooms.finished_at) end)
     order by array_position(array['td', 'rc', 'fm'], room)), '[]'::jsonb)
@@ -2984,6 +2992,20 @@ language sql stable security definer set search_path = public as $$
   ) z
 $$;
 revoke execute on function public._pm_fixes(bigint, text) from public, anon, authenticated;
+
+-- То же для Python: метод, написанный вручную и прошедший тесты.
+create or replace function public._pm_pyfixes(p_id bigint, p_room text) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select coalesce(jsonb_object_agg(key, jsonb_build_object('code', code, 'by', name)), '{}'::jsonb) from (
+    select distinct on (t.id) t.game->>'key' as key, r.py_code as code, st.name
+    from classwork_tasks t
+    join classwork_solutions r on r.task_id = t.id and r.py_solved_at is not null
+    join classwork_students st on st.id = r.student_id and _pm_room(st.problem_task_id) = p_room
+    where t.classwork_id = p_id and t.game->>'game' = p_room
+    order by t.id, (st.problem_task_id = t.id) desc, r.py_solved_at
+  ) z
+$$;
+revoke execute on function public._pm_pyfixes(bigint, text) from public, anon, authenticated;
 
 create or replace function public._pm_student(p_token uuid) returns public.classwork_students
 language plpgsql security definer set search_path = public as $$
@@ -3023,8 +3045,10 @@ begin
            from jsonb_array_elements(t.tests) with ordinality a(x, n)) end) order by t.position)
       from classwork_tasks t where t.classwork_id = c.id and t.game->>'game' = my_room), '[]'::jsonb) end,
     'solutions', coalesce((select jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
-        'code', r.code, 'blocks', r.blocks, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at, 'checks', r.checks)))
+        'code', r.code, 'blocks', r.blocks, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at, 'checks', r.checks,
+        'pyCode', r.py_code, 'pyPassed', r.py_passed, 'pyTotal', r.py_total, 'pySolvedAt', r.py_solved_at, 'pyChecks', r.py_checks)))
       from classwork_solutions r where r.student_id = s.id), '{}'::jsonb),
+    'pyFile', s.py_file,
     -- Обмен проблемами (этап 2): одноклассники с выпавшей и ещё не решённой проблемой.
     'classmates', case when s.problem_task_id is not null and not solved then coalesce((select jsonb_agg(jsonb_build_object(
         'id', st.id, 'name', st.name, 'key', _t.game->>'key') order by st.name)
@@ -3148,6 +3172,7 @@ begin
       from classwork_students st join classwork_tasks t on t.id = st.problem_task_id
       where st.classwork_id = s.classwork_id and t.game->>'game' = my_room),
     'fixes', _pm_fixes(s.classwork_id, my_room),
+    'pyFixes', _pm_pyfixes(s.classwork_id, my_room),
     'board', _pm_board(s.classwork_id),
     'messages', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', m.id, 'name', st.name, 'mine', m.student_id = s.id,
         'text', m.text, 'key', t.game->>'key', 'blocks', m.blocks, 'at', m.created_at,
@@ -3162,6 +3187,61 @@ begin
         (select count(*) from problem_likes l where l.message_id = m.id),
         exists (select 1 from problem_likes l where l.message_id = m.id and l.student_id = s.id))), '{}'::jsonb)
       from (select id from problem_messages where classwork_id = s.classwork_id and problem_messages.room = my_room order by id desc limit 200) m));
+end $$;
+
+-- Этап 3: файл игры, в котором ученик пишет методы на Python (черновик).
+create or replace function public.problem_py_save(p_token uuid, p_file text) returns void
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  c classworks;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  if not c.is_open then raise exception 'classwork_closed'; end if;
+  if s.locked_at is not null then raise exception 'attempt_locked'; end if;
+  if not _pm_solved(s) then raise exception 'problem_not_solved'; end if;
+  update classwork_students set py_file = left(coalesce(p_file, ''), 100000) where id = s.id;
+end $$;
+
+-- Этап 3: проверка метода, написанного на Python. p_code — метод, который браузер нашёл в файле
+-- (класс и имя проблемы), p_results — вывод тестов. Сравнение — как в classwork_check.
+create or replace function public.problem_py_check(p_token uuid, p_task_id bigint, p_code text, p_results jsonb) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  s classwork_students := _pm_student(p_token);
+  t classwork_tasks;
+  c classworks;
+  res jsonb := case when jsonb_typeof(p_results) = 'array' then p_results else '[]'::jsonb end;
+  details jsonb;
+  n_total int;
+  n_passed int;
+begin
+  select * into c from classworks where id = s.classwork_id;
+  if not c.is_open then raise exception 'classwork_closed'; end if;
+  if s.locked_at is not null then raise exception 'attempt_locked'; end if;
+  if not _pm_solved(s) then raise exception 'problem_not_solved'; end if;
+  select * into t from classwork_tasks where id = p_task_id and classwork_id = s.classwork_id
+    and game->>'game' = _pm_room(s.problem_task_id);
+  if not found then raise exception 'problem_not_yours'; end if;
+  n_total := jsonb_array_length(t.tests);
+  select coalesce(jsonb_agg(jsonb_build_object('ok', ok) order by n), '[]'::jsonb), count(*) filter (where ok)
+  into details, n_passed
+  from (
+    select a.n, r is not null and not coalesce((r->>'timeout')::boolean, false)
+        and coalesce(trim(r->>'error'), '') = '' and _cw_norm(r->>'output') = _cw_norm(a.x->>'output') as ok
+    from jsonb_array_elements(t.tests) with ordinality as a(x, n)
+    left join lateral (select res->(a.n::int - 1) as r) rr on true
+  ) z;
+  insert into classwork_solutions (student_id, task_id, code, py_code, py_passed, py_total, py_checks, py_solved_at)
+  values (s.id, t.id, '', left(coalesce(p_code, ''), 20000), n_passed, n_total, 1, case when n_passed = n_total then now() end)
+  on conflict (student_id, task_id) do update set
+    -- В собранную игру идёт последний код, прошедший все тесты: неудачная проверка его не портит.
+    py_code = case when excluded.py_solved_at is not null or classwork_solutions.py_solved_at is null
+                   then excluded.py_code else classwork_solutions.py_code end,
+    py_passed = excluded.py_passed, py_total = excluded.py_total,
+    py_checks = classwork_solutions.py_checks + 1,
+    py_solved_at = coalesce(classwork_solutions.py_solved_at, excluded.py_solved_at);
+  return jsonb_build_object('passed', n_passed, 'total', n_total, 'tests', details, 'solved', n_passed = n_total);
 end $$;
 
 -- Сообщение в комнату. p_task — поделиться своим решением этой проблемы (блоки и код прикладываются).
@@ -3227,7 +3307,8 @@ begin
         'likes', (select count(*) from problem_likes l join problem_messages m on m.id = l.message_id where m.student_id = st.id),
         'messages', (select count(*) from problem_messages m where m.student_id = st.id),
         'solutions', (select coalesce(jsonb_object_agg(r.task_id::text, jsonb_strip_nulls(jsonb_build_object(
-            'passed', r.passed, 'total', r.total, 'checks', r.checks, 'solvedAt', r.solved_at))), '{}'::jsonb)
+            'passed', r.passed, 'total', r.total, 'checks', r.checks, 'solvedAt', r.solved_at,
+            'pyPassed', r.py_passed, 'pyTotal', r.py_total, 'pyChecks', nullif(r.py_checks, 0), 'pySolvedAt', r.py_solved_at))), '{}'::jsonb)
           from classwork_solutions r where r.student_id = st.id)) order by st.joined_at), '[]'::jsonb)
       from classwork_students st where st.classwork_id = c.id));
 end $$;
@@ -3242,7 +3323,8 @@ begin
     join classworks c on c.id = st.classwork_id
   where x.student_id = p_student_id and x.task_id = p_task_id and c.teacher_id = auth.uid();
   if not found then return null; end if;
-  return jsonb_build_object('code', r.code, 'blocks', r.blocks, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at);
+  return jsonb_build_object('code', r.code, 'blocks', r.blocks, 'passed', r.passed, 'total', r.total, 'solvedAt', r.solved_at,
+    'pyCode', r.py_code, 'pyPassed', r.py_passed, 'pyTotal', r.py_total, 'pySolvedAt', r.py_solved_at);
 end $$;
 
 -- Учитель: сообщения комнаты (последние 300) и удаление сообщения.
@@ -3250,7 +3332,7 @@ create or replace function public.problem_teacher_room(p_id bigint, p_room text)
 language plpgsql stable security definer set search_path = public as $$
 declare c classworks := _own_classwork(p_id);
 begin
-  return jsonb_build_object('fixes', _pm_fixes(c.id, p_room),
+  return jsonb_build_object('fixes', _pm_fixes(c.id, p_room), 'pyFixes', _pm_pyfixes(c.id, p_room),
     'messages', (select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', m.id, 'name', st.name, 'text', m.text,
         'key', t.game->>'key', 'blocks', m.blocks, 'at', m.created_at,
         'likes', (select count(*) from problem_likes l where l.message_id = m.id))) order by m.id), '[]'::jsonb)

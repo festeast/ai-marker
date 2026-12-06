@@ -772,7 +772,7 @@ RC = dict(
              ref='def accelerate(self):\n    if self.turbo > 0:\n        self.speed = self.speed + self.power * 2\n        self.turbo = self.turbo - 1\n    else:\n        self.speed = self.speed + self.power\n    if self.speed > self.max_speed:\n        self.speed = self.max_speed\n',
              bug_b=[setx('self.speed', arith('ADD', get('self.speed'), get('self.power')))],
              ref_b=[if_(cmp('GT', get('self.turbo'), num(0)),
-                        [change('self.speed', arith('MULTIPLY', get('self.power'), num(2))), change('self.turbo', num(-1))],
+                        [change('self.speed', arith('MULTIPLY', get('self.power'), num(2))), setx('self.turbo', arith('MINUS', get('self.turbo'), num(1)))],
                         [change('self.speed', get('self.power'))]),
                     if_(cmp('GT', get('self.speed'), get('self.max_speed')), [setx('self.speed', get('self.max_speed'))])],
              deps='',
@@ -1031,7 +1031,7 @@ FM = dict(
              bug='def grow(self):\n    self.age = self.age + 1\n',
              ref='def grow(self):\n    if self.water >= 10:\n        self.age = self.age + 1\n        self.water = self.water - 10\n',
              bug_b=[change('self.age', num(1))],
-             ref_b=[if_(cmp('GTE', get('self.water'), num(10)), [change('self.age', num(1)), change('self.water', num(-10))])],
+             ref_b=[if_(cmp('GTE', get('self.water'), num(10)), [change('self.age', num(1)), setx('self.water', arith('MINUS', get('self.water'), num(10)))])],
              deps='',
              tests=[
                  (E(ru='Вода 30 → возраст 1, вода 20', kk='Су 30 → жасы 1, су 20', en='Water 30 → age 1, water 20'), 'p = Plant()\np.water = 30\np.grow()\nprint(p.age, p.water)'),
@@ -1130,7 +1130,7 @@ FM = dict(
              ref='def grow(self):\n    if self.water >= 20:\n        self.age = self.age + 1\n        self.water = self.water - 20\n        if self.age >= self.grow_time:\n            self.fruits = self.fruits + 1\n',
              bug_b=None,
              ref_b=[if_(cmp('GTE', get('self.water'), num(20)), [
-                 change('self.age', num(1)), change('self.water', num(-20)),
+                 change('self.age', num(1)), setx('self.water', arith('MINUS', get('self.water'), num(20))),
                  if_(cmp('GTE', get('self.age'), get('self.grow_time')), [change('self.fruits', num(1))])])],
              deps=FM_GROW,
              tests=[

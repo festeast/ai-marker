@@ -89,6 +89,31 @@ def build():
     check_games()
     write_js(js_games, js_problems)
     write_sql(sql_tasks)
+    if len(sys.argv) > 2 and sys.argv[1] == '--blocks':
+        check_blocks(sys.argv[2])
+
+
+# ---------- блоки: Blockly делает из блоков Python, он проходит (решение) / не проходит (старт) тесты ----------
+def check_blocks(node_modules):
+    import subprocess
+    res = subprocess.run(['node', os.path.join(HERE, 'verify-blocks.js'), node_modules], capture_output=True, text=True, check=True)
+    codes = json.loads(res.stdout)
+    for g in GAMES:
+        base = logic_with(g)
+        for p in g['problems']:
+            key = g['id'] + str(p['n'])
+            ok_ref, ok_bug = 0, 0
+            for name, code in p['tests']:
+                driver = base + patch_line(p) + p['deps'] + code + '\n'
+                want, _ = run(p['ref'] + '\n' + driver)
+                out, err = run(codes[key]['ref'] + '\n' + driver)
+                ok_ref += (not err and norm(out) == norm(want))
+                out, err = run(codes[key]['bug'] + '\n' + driver)
+                ok_bug += (not err and norm(out) == norm(want))
+            n = len(p['tests'])
+            assert ok_ref == n, (key, 'блоки решения не проходят тесты', codes[key]['ref'])
+            assert ok_bug < n, (key, 'стартовые блоки проходят все тесты')
+    print('блоки: решения учителя проходят все тесты, стартовые блоки — нет (21 проблема)')
 
 
 # ---------- игры на движке (headless) ----------
@@ -134,7 +159,8 @@ def check_games():
 
 def write_js(games, problems):
     path = os.path.join(ROOT, 'public', 'problem-games.js')
-    data = json.dumps({'games': games, 'problems': problems}, ensure_ascii=False, indent=1)
+    sandbox = open(os.path.join(HERE, 'treasure-hunter.py')).read()
+    data = json.dumps({'games': games, 'problems': problems, 'sandbox': sandbox}, ensure_ascii=False, indent=1)
     with open(path, 'w') as f:
         f.write('// Создано tools/problem/build.py из tools/problem/content.py — не править вручную.\n')
         f.write('// Режим «Решение проблемы»: 3 игры × 7 проблем. Здесь игры со «сломанными» методами,\n')

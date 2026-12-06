@@ -474,3 +474,22 @@ pre.code-view.bad { border-color: #f3b4b4; }
   .pm-chat { position: static; }
   .pm-board-row { grid-template-columns: 1fr; gap: 4px; }
 }
+.pm-work-solo { grid-template-columns: minmax(0, 1fr); }
+/* Решение проблемы: разбор кода (этап 1) и поиск метода (этап 2) */
+.pm-tour > summary { cursor: pointer; list-style: none; }
+.pm-tour-head, .pm-tour-row { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 14px; }
+.pm-tour-head { padding: 6px 0; border-bottom: 1px solid var(--border, #e5e7eb); }
+.pm-tour-row { padding: 6px 0; border-bottom: 1px solid var(--border, #e5e7eb); align-items: start; }
+.pm-tour-code { margin: 0; padding: 6px 10px; background: #0f172a; color: #e2e8f0; border-radius: 6px; font-size: 12.5px; line-height: 1.45; overflow-x: auto; white-space: pre; }
+.pm-tour-note { font-size: 14px; line-height: 1.45; }
+.pm-tour-hide { margin: 6px 0; padding: 6px 10px; background: #f3f4f6; border-radius: 6px; }
+.pm-tour-hide > summary { cursor: pointer; font-size: 13px; }
+.pm-tour-hide .pm-tour-code { margin-top: 6px; opacity: .85; }
+.pm-tour-tag { font-weight: 600; color: #6b7280; }
+.pm-classes { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; margin: 12px 0; }
+.pm-class { border: 1px solid var(--border, #e5e7eb); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.pm-class-name { border-bottom: 1px solid var(--border, #e5e7eb); padding-bottom: 4px; }
+button.pm-method { background: #eef2ff; color: #1e3a8a; border: 1px solid #c7d2fe; font-family: ui-monospace, monospace; text-align: left; padding: 6px 8px; }
+button.pm-method.wrong { background: #fee2e2; color: #991b1b; border-color: #fecaca; text-decoration: line-through; }
+.pm-hunt-msg { margin: 0; }
+@media (max-width: 800px) { .pm-tour-head, .pm-tour-row { grid-template-columns: 1fr; } }

@@ -2535,5 +2535,552 @@ const PROBLEM_GAMES = {
    ]
   }
  },
- "sandbox": "from engine import *\n\nMAP = \"\"\"\n####################\n#h.......c.........#\n#..####.....####.c.#\n#..#c.....s.....#..#\n#..#..###..###..#..#\n#.....#p....c#.....#\n#..#..###..###..#..#\n#..#c....g......#.t#\n#..####.....####...#\n#c..............c..#\n####################\n\"\"\"\n\n\nclass Hero(Entity):\n    def __init__(self, x, y):\n        super().__init__(x, y, 28, 28, image=\"hero\")\n        self.__health = 100\n        self.__score = 0\n\n    def get_health(self):\n        return self.__health\n\n    def get_score(self):\n        return self.__score\n\n    def hurt(self, n):\n        self.__health = max(0, self.__health - n)\n\n    def heal(self, n):\n        self.__health = min(100, self.__health + n)\n\n    def add_score(self, n):\n        self.__score = self.__score + n\n\n    def is_alive(self):\n        return self.__health > 0\n\n    def update(self, game, dt):\n        speed = 150 * dt\n        dx = 0\n        dy = 0\n        if game.key(\"left\"):\n            dx = -speed\n        if game.key(\"right\"):\n            dx = speed\n        if game.key(\"up\"):\n            dy = -speed\n        if game.key(\"down\"):\n            dy = speed\n        walls = game.tilemap\n        if not walls.blocked(self.x + dx, self.y, self.w, self.h):\n            self.x = self.x + dx               # try x first\n        if not walls.blocked(self.x, self.y + dy, self.w, self.h):\n            self.y = self.y + dy               # then y\n\n\nclass Item(Entity):\n    def __init__(self, x, y, image):\n        super().__init__(x, y, 24, 24, image=image)\n\n    def on_pick(self, hero):\n        pass                       # a plain item does nothing\n\n\nclass Coin(Item):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"coin\")\n\n    def on_pick(self, hero):\n        hero.add_score(10)\n\n\nclass Potion(Item):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"potion\")\n\n    def on_pick(self, hero):\n        hero.heal(25)\n\n\nclass Trap(Item):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"trap\")\n\n    def on_pick(self, hero):\n        hero.hurt(20)\n\n\nclass Enemy(Entity):\n    count = 0              # one for the class\n\n    def __init__(self, x, y, image, hp, damage):\n        super().__init__(x, y, 28, 28, image=image)\n        self.__hp = hp\n        self.__damage = damage\n        self.__timer = 0       # cooldown (s)\n        self.__dir = 1\n        Enemy.count = Enemy.count + 1\n\n    def get_hp(self):\n        return self.__hp\n\n    def hit(self, n):\n        if not self.alive:\n            return                           # already defeated\n        self.__hp = self.__hp - n\n        if self.__hp <= 0:\n            self.kill()\n            Enemy.count = Enemy.count - 1\n\n    def try_attack(self, hero):\n        if self.__timer == 0:\n            hero.hurt(self.__damage)\n            self.__timer = 1.0               # wait 1 second\n\n    def update(self, game, dt):\n        self.__timer = max(0, self.__timer - dt)\n        self.walk(game, dt)\n\n    def walk(self, game, dt):                # patrol left-right\n        nx = self.x + 60 * dt * self.__dir\n        if nx < 0 or nx > game.width - self.w or (\n                game.tilemap is not None and game.tilemap.blocked(nx, self.y, self.w, self.h)):\n            self.__dir = -self.__dir\n        else:\n            self.x = nx\n        self.flip = self.__dir < 0\n\n\nclass Slime(Enemy):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"slime\", 20, 5)\n\n\nclass Ghost(Enemy):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"ghost\", 40, 10)\n\n    def walk(self, game, dt):  # override: fly to hero\n        hx, hy = game.hero.center()\n        mx, my = self.center()\n        dist = math.hypot(hx - mx, hy - my)\n        if dist > 1:\n            self.x = self.x + (hx - mx) / dist * 40 * dt\n            self.y = self.y + (hy - my) / dist * 40 * dt\n\n\nclass TreasureGame(Game):\n    def __init__(self):\n        super().__init__(640, 360, \"Treasure Hunter\")\n        self.restart()\n\n    def restart(self):\n        Enemy.count = 0\n        self.entities = []\n        self.state = \"play\"\n        self.scored = False\n        self.tilemap = TileMap(MAP, 32, {\"#\": \"wall\", \".\": \"floor\"})\n        self.place()\n\n    def place(self):\n        m = self.tilemap\n        kinds = {\"c\": Coin, \"p\": Potion, \"t\": Trap, \"s\": Slime, \"g\": Ghost}\n        for ch in kinds:\n            for x, y in m.find(ch):\n                self.add(kinds[ch](x + 2, y + 2))\n            m.replace(ch, \".\")                 # floor under it\n        x, y = m.find(\"h\")[0]\n        self.hero = self.add(Hero(x + 2, y + 2))\n        m.replace(\"h\", \".\")\n\n    def update(self, dt):\n        if self.state != \"play\":\n            if self.pressed(\"enter\"):\n                self.restart()\n            return\n        super().update(dt)\n        for e in list(self.entities):\n            if isinstance(e, Item) and e.collides(self.hero):\n                e.on_pick(self.hero)\n                e.kill()\n            if isinstance(e, Enemy) and e.collides(self.hero):\n                if self.pressed(\"space\"):\n                    e.hit(20)\n                if e.alive:\n                    e.try_attack(self.hero)\n        self.check_state()\n\n    def coins_left(self):\n        coins = [e for e in self.entities if isinstance(e, Coin) and e.alive]\n        return len(coins)\n\n    def check_state(self):\n        if not self.hero.is_alive():\n            self.state = \"lose\"\n        elif self.coins_left() == 0:\n            self.state = \"win\"\n            if not self.scored:\n                self.scored = True\n                self.report_score(self.hero.get_score())\n\n    def draw_ui(self, screen):\n        hp = self.hero.get_health()\n        screen.rect(0, 0, 640, 30, \"#0b1020\")\n        screen.rect(10, 8, 104, 16, \"#333\")\n        screen.rect(12, 10, hp, 12, \"#ef233c\")\n        screen.text(\"Score: \" + str(self.hero.get_score()), 130, 7, 16, \"#ffd166\")\n        screen.text(\"Coins left: \" + str(self.coins_left()), 300, 7, 16, \"white\")\n        if self.state != \"play\":\n            screen.rect(140, 125, 360, 110, \"#0b1020\")\n        if self.state == \"win\":\n            screen.text(\"YOU WIN!\", 320, 150, 40, \"#ffd166\", \"center\")\n        if self.state == \"lose\":\n            screen.text(\"GAME OVER\", 320, 150, 40, \"#ef233c\", \"center\")\n        if self.state != \"play\":\n            screen.text(\"Enter = play again\", 320, 200, 18, \"white\", \"center\")\n\n\nTreasureGame().run()\n"
+ "sandbox": "from engine import *\n\nMAP = \"\"\"\n####################\n#h.......c.........#\n#..####.....####.c.#\n#..#c.....s.....#..#\n#..#..###..###..#..#\n#.....#p....c#.....#\n#..#..###..###..#..#\n#..#c....g......#.t#\n#..####.....####...#\n#c..............c..#\n####################\n\"\"\"\n\n\nclass Hero(Entity):\n    def __init__(self, x, y):\n        super().__init__(x, y, 28, 28, image=\"hero\")\n        self.__health = 100\n        self.__score = 0\n\n    def get_health(self):\n        return self.__health\n\n    def get_score(self):\n        return self.__score\n\n    def hurt(self, n):\n        self.__health = max(0, self.__health - n)\n\n    def heal(self, n):\n        self.__health = min(100, self.__health + n)\n\n    def add_score(self, n):\n        self.__score = self.__score + n\n\n    def is_alive(self):\n        return self.__health > 0\n\n    def update(self, game, dt):\n        speed = 150 * dt\n        dx = 0\n        dy = 0\n        if game.key(\"left\"):\n            dx = -speed\n        if game.key(\"right\"):\n            dx = speed\n        if game.key(\"up\"):\n            dy = -speed\n        if game.key(\"down\"):\n            dy = speed\n        walls = game.tilemap\n        if not walls.blocked(self.x + dx, self.y, self.w, self.h):\n            self.x = self.x + dx               # try x first\n        if not walls.blocked(self.x, self.y + dy, self.w, self.h):\n            self.y = self.y + dy               # then y\n\n\nclass Item(Entity):\n    def __init__(self, x, y, image):\n        super().__init__(x, y, 24, 24, image=image)\n\n    def on_pick(self, hero):\n        pass                       # a plain item does nothing\n\n\nclass Coin(Item):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"coin\")\n\n    def on_pick(self, hero):\n        hero.add_score(10)\n\n\nclass Potion(Item):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"potion\")\n\n    def on_pick(self, hero):\n        hero.heal(25)\n\n\nclass Trap(Item):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"trap\")\n\n    def on_pick(self, hero):\n        hero.hurt(20)\n\n\nclass Enemy(Entity):\n    count = 0              # one for the class\n\n    def __init__(self, x, y, image, hp, damage):\n        super().__init__(x, y, 28, 28, image=image)\n        self.__hp = hp\n        self.__damage = damage\n        self.__timer = 0       # cooldown (s)\n        self.__dir = 1\n        Enemy.count = Enemy.count + 1\n\n    def get_hp(self):\n        return self.__hp\n\n    def hit(self, n):\n        if not self.alive:\n            return                           # already defeated\n        self.__hp = self.__hp - n\n        if self.__hp <= 0:\n            self.kill()\n            Enemy.count = Enemy.count - 1\n\n    def try_attack(self, hero):\n        if self.__timer == 0:\n            hero.hurt(self.__damage)\n            self.__timer = 1.0               # wait 1 second\n\n    def update(self, game, dt):\n        self.__timer = max(0, self.__timer - dt)\n        self.walk(game, dt)\n\n    def walk(self, game, dt):                # patrol left-right\n        nx = self.x + 60 * dt * self.__dir\n        if nx < 0 or nx > game.width - self.w or (\n                game.tilemap is not None and game.tilemap.blocked(nx, self.y, self.w, self.h)):\n            self.__dir = -self.__dir\n        else:\n            self.x = nx\n        self.flip = self.__dir < 0\n\n\nclass Slime(Enemy):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"slime\", 20, 5)\n\n\nclass Ghost(Enemy):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"ghost\", 40, 10)\n\n    def walk(self, game, dt):  # override: fly to hero\n        hx, hy = game.hero.center()\n        mx, my = self.center()\n        dist = math.hypot(hx - mx, hy - my)\n        if dist > 1:\n            self.x = self.x + (hx - mx) / dist * 40 * dt\n            self.y = self.y + (hy - my) / dist * 40 * dt\n\n\nclass TreasureGame(Game):\n    def __init__(self):\n        super().__init__(640, 360, \"Treasure Hunter\")\n        self.restart()\n\n    def restart(self):\n        Enemy.count = 0\n        self.entities = []\n        self.state = \"play\"\n        self.scored = False\n        self.tilemap = TileMap(MAP, 32, {\"#\": \"wall\", \".\": \"floor\"})\n        self.place()\n\n    def place(self):\n        m = self.tilemap\n        kinds = {\"c\": Coin, \"p\": Potion, \"t\": Trap, \"s\": Slime, \"g\": Ghost}\n        for ch in kinds:\n            for x, y in m.find(ch):\n                self.add(kinds[ch](x + 2, y + 2))\n            m.replace(ch, \".\")                 # floor under it\n        x, y = m.find(\"h\")[0]\n        self.hero = self.add(Hero(x + 2, y + 2))\n        m.replace(\"h\", \".\")\n\n    def update(self, dt):\n        if self.state != \"play\":\n            if self.pressed(\"enter\"):\n                self.restart()\n            return\n        super().update(dt)\n        for e in list(self.entities):\n            if isinstance(e, Item) and e.collides(self.hero):\n                e.on_pick(self.hero)\n                e.kill()\n            if isinstance(e, Enemy) and e.collides(self.hero):\n                if self.pressed(\"space\"):\n                    e.hit(20)\n                if e.alive:\n                    e.try_attack(self.hero)\n        self.check_state()\n\n    def coins_left(self):\n        coins = [e for e in self.entities if isinstance(e, Coin) and e.alive]\n        return len(coins)\n\n    def check_state(self):\n        if not self.hero.is_alive():\n            self.state = \"lose\"\n        elif self.coins_left() == 0:\n            self.state = \"win\"\n            if not self.scored:\n                self.scored = True\n                self.report_score(self.hero.get_score())\n\n    def draw_ui(self, screen):\n        hp = self.hero.get_health()\n        screen.rect(0, 0, 640, 30, \"#0b1020\")\n        screen.rect(10, 8, 104, 16, \"#333\")\n        screen.rect(12, 10, hp, 12, \"#ef233c\")\n        screen.text(\"Score: \" + str(self.hero.get_score()), 130, 7, 16, \"#ffd166\")\n        screen.text(\"Coins left: \" + str(self.coins_left()), 300, 7, 16, \"white\")\n        if self.state != \"play\":\n            screen.rect(140, 125, 360, 110, \"#0b1020\")\n        if self.state == \"win\":\n            screen.text(\"YOU WIN!\", 320, 150, 40, \"#ffd166\", \"center\")\n        if self.state == \"lose\":\n            screen.text(\"GAME OVER\", 320, 150, 40, \"#ef233c\", \"center\")\n        if self.state != \"play\":\n            screen.text(\"Enter = play again\", 320, 200, 18, \"white\", \"center\")\n\n\nTreasureGame().run()\n",
+ "tour": [
+  {
+   "code": "from engine import *",
+   "note": {
+    "ru": "Берём готовый игровой движок: окно, клавиши, картинки, класс Entity (всё, что двигается) и класс Game. Без него пришлось бы самим рисовать каждый пиксель — сотни строк, не связанных с ООП.",
+    "kk": "Дайын ойын қозғалтқышын аламыз: терезе, пернелер, суреттер, Entity класы (қозғалатынның бәрі) және Game класы. Онсыз әр пиксельді өзіміз салуға тура келер еді — ООП-қа қатысы жоқ жүздеген жол.",
+    "en": "We take a ready game engine: the window, keys, pictures, the Entity class (anything that moves) and the Game class. Without it we would draw every pixel ourselves — hundreds of lines that have nothing to do with OOP."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "MAP = \"\"\"\n####################\n#h.......c.........#\n#..####.....####.c.#\n#..#c.....s.....#..#\n#..#..###..###..#..#\n#.....#p....c#.....#\n#..#..###..###..#..#\n#..#c....g......#.t#\n#..####.....####...#\n#c..............c..#\n####################\n\"\"\"",
+   "hide": {
+    "ru": "Карта уровня текстом: # — стена, . — пол, h — герой, c — монета, p — зелье, t — ловушка, s — слизень, g — призрак. Игра читает её в place().",
+    "kk": "Деңгей картасы мәтінмен: # — қабырға, . — еден, h — батыр, c — тиын, p — сусын, t — тұзақ, s — шламм, g — елес. Ойын оны place() ішінде оқиды.",
+    "en": "The level map as text: # wall, . floor, h hero, c coin, p potion, t trap, s slime, g ghost. The game reads it in place()."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class Hero(Entity):",
+   "note": {
+    "ru": "Чертёж героя. В скобках Entity: герой — наследник, поэтому у него уже есть x, y, картинка и столкновения. Нам остаётся дописать только то, что отличает героя от остальных.",
+    "kk": "Батырдың сызбасы. Жақшада Entity: батыр — мұрагер, сондықтан оның x, y, суреті және соқтығысуы бар. Бізге тек батырды басқалардан ерекшелейтінді жазу қалады.",
+    "en": "The blueprint of the hero. Entity in brackets: the hero is a child class, so it already has x, y, a picture and collisions. We only write what makes the hero different."
+   }
+  },
+  {
+   "code": "    def __init__(self, x, y):\n        super().__init__(x, y, 28, 28, image=\"hero\")",
+   "note": {
+    "ru": "__init__ запускается один раз, когда создают героя: Hero(40, 40). super().__init__ — «сначала сделай всё, что делает родитель Entity»: место, размер 28×28 и картинку hero. Если забыть super(), у героя не будет x и y.",
+    "kk": "__init__ батыр жасалғанда бір рет іске қосылады: Hero(40, 40). super().__init__ — «алдымен Entity атасы істейтіннің бәрін істе»: орын, 28×28 өлшем және hero суреті. super() ұмытылса, батырда x пен y болмайды.",
+    "en": "__init__ runs once when a hero is created: Hero(40, 40). super().__init__ means \"first do everything the parent Entity does\": position, size 28×28 and the hero picture. Forget super() and the hero has no x or y."
+   }
+  },
+  {
+   "code": "        self.__health = 100\n        self.__score = 0",
+   "note": {
+    "ru": "Два поля героя: здоровье и очки. Два подчёркивания __ делают поле закрытым. Зачем? Чтобы никакой код снаружи не написал hero.__health = 9999. Менять здоровье можно только через методы героя — и там мы проверим правила.",
+    "kk": "Батырдың екі өрісі: денсаулық және ұпай. Екі астын сызу __ өрісті жабық етеді. Неге? Сырттағы ешбір код hero.__health = 9999 деп жаза алмауы үшін. Денсаулықты тек батыр әдістері арқылы өзгертуге болады — сонда ережелерді тексереміз.",
+    "en": "Two fields of the hero: health and score. The double underscore __ makes a field private. Why? So that no code outside can write hero.__health = 9999. Health changes only through the hero's methods, and there we check the rules."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def get_health(self):\n        return self.__health",
+   "note": {
+    "ru": "Геттер: поле закрыто, но посмотреть на него можно. Полоска здоровья в draw_ui читает его именно так. Смотреть — можно, менять — только через методы.",
+    "kk": "Геттер: өріс жабық, бірақ оған қарауға болады. draw_ui ішіндегі денсаулық жолағы оны дәл осылай оқиды. Қарауға болады, өзгерту — тек әдістер арқылы.",
+    "en": "A getter: the field is private but you may look at it. The health bar in draw_ui reads it exactly like this. Looking is allowed; changing goes through methods."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def get_score(self):\n        return self.__score",
+   "note": {
+    "ru": "Такой же геттер для очков: счёт наверху экрана берёт число отсюда.",
+    "kk": "Ұпайға арналған дәл осындай геттер: экран жоғарысындағы есеп санды осы жерден алады.",
+    "en": "The same kind of getter for the score: the score at the top of the screen comes from here."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def hurt(self, n):\n        self.__health = max(0, self.__health - n)",
+   "note": {
+    "ru": "Герою больно на n. max(0, …) — это правило «здоровье не бывает меньше 0». Без него после ловушки было бы −15, и полоска рисовалась бы влево. Правило живёт в одном месте, и обойти его нельзя.",
+    "kk": "Батыр n-ге жараланады. max(0, …) — «денсаулық 0-ден аз болмайды» ережесі. Онсыз тұзақтан кейін −15 болар еді, жолақ солға қарай сызылар еді. Ереже бір жерде тұр, оны айналып өту мүмкін емес.",
+    "en": "The hero is hurt by n. max(0, …) is the rule \"health is never below 0\". Without it, after a trap you could get −15 and the bar would draw backwards. The rule lives in one place and cannot be skipped."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def heal(self, n):\n        self.__health = min(100, self.__health + n)",
+   "note": {
+    "ru": "Лечение на n, но min(100, …) не даёт подняться выше 100. Это и есть инкапсуляция: зелье не знает про предел — предел знает сам герой.",
+    "kk": "n-ге емдеу, бірақ min(100, …) 100-ден асырмайды. Инкапсуляция дегеніміз осы: сусын шекті білмейді — шекті батырдың өзі біледі.",
+    "en": "Healing by n, but min(100, …) never lets it go above 100. This is encapsulation: the potion does not know the limit — the hero itself does."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def add_score(self, n):\n        self.__score = self.__score + n",
+   "note": {
+    "ru": "Добавить очки. Монета вызывает этот метод, а не меняет __score сама: так все очки проходят через одну дверь.",
+    "kk": "Ұпай қосу. Тиын __score-ды өзі өзгертпей, осы әдісті шақырады: барлық ұпай бір есіктен өтеді.",
+    "en": "Add points. A coin calls this method instead of changing __score itself, so every point goes through one door."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def is_alive(self):\n        return self.__health > 0",
+   "note": {
+    "ru": "Вопрос «жив ли герой?» с ответом True или False. Игра в check_state спрашивает это, чтобы решить, не пора ли показать GAME OVER.",
+    "kk": "«Батыр тірі ме?» деген сұрақ, жауабы True не False. Ойын check_state ішінде GAME OVER көрсету керек пе екенін осылай сұрайды.",
+    "en": "The question \"is the hero alive?\" answered with True or False. The game asks it in check_state to decide whether to show GAME OVER."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def update(self, game, dt):\n        speed = 150 * dt",
+   "note": {
+    "ru": "update вызывается каждый кадр, около 60 раз в секунду. dt — сколько секунд прошло с прошлого кадра (≈0.016). Скорость 150 пикселей в секунду × dt = сколько пройти за этот кадр. Так герой идёт одинаково и на быстром, и на медленном компьютере.",
+    "kk": "update әр кадрда, секундына 60-қа жуық рет шақырылады. dt — алдыңғы кадрдан бері қанша секунд өткені (≈0.016). Секундына 150 пиксель × dt = осы кадрда қанша жүру керек. Осылайша батыр жылдам да, баяу да компьютерде бірдей жүреді.",
+    "en": "update runs every frame, about 60 times a second. dt is how many seconds passed since the last frame (≈0.016). Speed 150 pixels per second × dt = how far to move this frame. So the hero walks the same on a fast or a slow computer."
+   }
+  },
+  {
+   "code": "        dx = 0\n        dy = 0",
+   "note": {
+    "ru": "dx и dy — на сколько сдвинуться по x и по y. Сначала 0: если ничего не нажато, герой стоит.",
+    "kk": "dx пен dy — x және y бойынша қаншаға жылжу. Алдымен 0: ештеңе басылмаса, батыр тұрады.",
+    "en": "dx and dy are how far to move in x and y. They start at 0: if nothing is pressed, the hero stands still."
+   }
+  },
+  {
+   "code": "        if game.key(\"left\"):\n            dx = -speed\n        if game.key(\"right\"):\n            dx = speed\n        if game.key(\"up\"):\n            dy = -speed\n        if game.key(\"down\"):\n            dy = speed",
+   "note": {
+    "ru": "Спрашиваем у игры, какие клавиши зажаты. Влево — x уменьшается, вниз — y увеличивается (на экране y растёт вниз). Каждое направление проверяется отдельным if, поэтому можно идти наискосок.",
+    "kk": "Ойыннан қай пернелер басылғанын сұраймыз. Солға — x азаяды, төмен — y артады (экранда y төмен қарай өседі). Әр бағыт жеке if-пен тексеріледі, сондықтан қиғаш жүруге болады.",
+    "en": "We ask the game which keys are held. Left makes x smaller, down makes y bigger (on screen y grows downward). Each direction is its own if, so you can walk diagonally."
+   }
+  },
+  {
+   "code": "        walls = game.tilemap\n        if not walls.blocked(self.x + dx, self.y, self.w, self.h):\n            self.x = self.x + dx               # try x first\n        if not walls.blocked(self.x, self.y + dy, self.w, self.h):\n            self.y = self.y + dy               # then y",
+   "hide": {
+    "ru": "Проверка стен: сначала пробуем сдвинуться по x, потом по y, и только если там не стена. Так герой скользит вдоль стены, а не застревает.",
+    "kk": "Қабырғаны тексеру: алдымен x бойынша, сосын y бойынша жылжып көреміз, тек сол жерде қабырға болмаса. Осылайша батыр қабырғаға тұрып қалмай, бойымен сырғиды.",
+    "en": "Wall check: first try to move in x, then in y, and only if there is no wall. So the hero slides along walls instead of getting stuck."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class Item(Entity):",
+   "note": {
+    "ru": "Общий чертёж для всех предметов на полу. Зачем он, если у каждого предмета свой класс? Чтобы игра могла сказать «любой предмет» одним словом: isinstance(e, Item).",
+    "kk": "Еденде жатқан барлық заттардың ортақ сызбасы. Әр заттың өз класы болса, ол не үшін? Ойын «кез келген зат» деп бір сөзбен айта алуы үшін: isinstance(e, Item).",
+    "en": "A shared blueprint for every item on the floor. Why have it if each item has its own class? So the game can say \"any item\" in one word: isinstance(e, Item)."
+   }
+  },
+  {
+   "code": "    def __init__(self, x, y, image):\n        super().__init__(x, y, 24, 24, image=image)",
+   "note": {
+    "ru": "Все предметы 24×24, отличается только картинка — поэтому картинку передаём параметром image.",
+    "kk": "Барлық заттар 24×24, тек суреті ғана өзгеше — сондықтан суретті image параметрімен береміз.",
+    "en": "Every item is 24×24; only the picture differs, so the picture comes in as the image parameter."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def on_pick(self, hero):\n        pass                       # a plain item does nothing",
+   "note": {
+    "ru": "Что случится, когда герой наступит на предмет. Здесь pass — «ничего». Это обещание: у каждого предмета есть on_pick, а что он делает — решат наследники.",
+    "kk": "Батыр затқа басқанда не болады. Мұнда pass — «ештеңе». Бұл уәде: әр затта on_pick бар, ал оның не істейтінін мұрагерлер шешеді.",
+    "en": "What happens when the hero steps on the item. Here pass means \"nothing\". It is a promise: every item has on_pick, and the children decide what it does."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class Coin(Item):",
+   "note": {
+    "ru": "Монета — это Item. Всё, что есть у Item, у монеты уже есть.",
+    "kk": "Тиын — бұл Item. Item-де бардың бәрі тиында бар.",
+    "en": "A coin is an Item. Everything Item has, the coin already has."
+   }
+  },
+  {
+   "code": "    def __init__(self, x, y):\n        super().__init__(x, y, \"coin\")",
+   "note": {
+    "ru": "Монета передаёт родителю свою картинку \"coin\". Снаружи пишут просто Coin(x, y) — про картинку думать не нужно.",
+    "kk": "Тиын атасына өз суретін \"coin\" береді. Сырттан жай ғана Coin(x, y) деп жазады — сурет туралы ойлаудың керегі жоқ.",
+    "en": "The coin hands its picture \"coin\" to the parent. Outside you just write Coin(x, y) and never think about the picture."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def on_pick(self, hero):\n        hero.add_score(10)",
+   "note": {
+    "ru": "Монета переопределяет on_pick: +10 очков. Метод называется так же, как у Item, но делает своё — это полиморфизм.",
+    "kk": "Тиын on_pick-ті қайта анықтайды: +10 ұпай. Әдіс Item-дегідей аталады, бірақ өзінікін жасайды — бұл полиморфизм.",
+    "en": "The coin overrides on_pick: +10 points. The method has the same name as in Item but does its own thing — that is polymorphism."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class Potion(Item):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"potion\")",
+   "note": {
+    "ru": "Зелье: тоже Item, со своей картинкой.",
+    "kk": "Сусын: бұл да Item, өз суретімен.",
+    "en": "The potion: also an Item, with its own picture."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def on_pick(self, hero):\n        hero.heal(25)",
+   "note": {
+    "ru": "Зелье лечит на 25. Оно просит героя: heal(25). Предел 100 проверит сам герой.",
+    "kk": "Сусын 25-ке емдейді. Ол батырдан сұрайды: heal(25). 100 шегін батырдың өзі тексереді.",
+    "en": "The potion heals by 25. It asks the hero: heal(25). The hero itself checks the 100 limit."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class Trap(Item):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"trap\")",
+   "note": {
+    "ru": "Ловушка: тоже Item. Игра не различает, монета это или ловушка, пока не вызовет on_pick.",
+    "kk": "Тұзақ: бұл да Item. Ойын on_pick шақырмайынша, тиын ба, тұзақ па — ажыратпайды.",
+    "en": "The trap: also an Item. The game does not care whether it is a coin or a trap until it calls on_pick."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def on_pick(self, hero):\n        hero.hurt(20)",
+   "note": {
+    "ru": "Ловушка ранит на 20. Три класса — три разных on_pick, а в игре один и тот же вызов e.on_pick(hero).",
+    "kk": "Тұзақ 20-ға жаралайды. Үш класс — үш түрлі on_pick, ал ойында бір ғана e.on_pick(hero) шақыруы.",
+    "en": "The trap hurts by 20. Three classes, three different on_pick methods, and the game makes one and the same call e.on_pick(hero)."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class Enemy(Entity):",
+   "note": {
+    "ru": "Общий чертёж врага: здоровье, урон, атака и ходьба. Слизень и призрак будут его наследниками.",
+    "kk": "Жаудың ортақ сызбасы: денсаулық, зақым, шабуыл және жүру. Шламм мен елес оның мұрагерлері болады.",
+    "en": "A shared blueprint for enemies: health, damage, attack and walking. The slime and the ghost will be its children."
+   }
+  },
+  {
+   "code": "    count = 0              # one for the class",
+   "note": {
+    "ru": "Поле класса, а не объекта: нет self. Одно число на всех врагов сразу. Так удобно считать, сколько врагов живо, не перебирая их.",
+    "kk": "Объектінің емес, класстың өрісі: self жоқ. Барлық жауларға бір ғана сан. Осылайша тірі жауларды бір-бірлеп санамай-ақ білуге болады.",
+    "en": "A class field, not an object field: no self. One number shared by all enemies. Handy to know how many enemies are alive without looping over them."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def __init__(self, x, y, image, hp, damage):\n        super().__init__(x, y, 28, 28, image=image)",
+   "note": {
+    "ru": "Враг получает картинку, здоровье hp и урон damage параметрами. Поэтому слизню и призраку не нужно копировать этот код — они передадут свои числа.",
+    "kk": "Жау суретті, денсаулық hp және зақым damage параметрлермен алады. Сондықтан шламм мен елеске бұл кодты көшірудің керегі жоқ — олар өз сандарын береді.",
+    "en": "The enemy gets its picture, health hp and damage as parameters. So the slime and the ghost do not copy this code — they pass in their own numbers."
+   }
+  },
+  {
+   "code": "        self.__hp = hp\n        self.__damage = damage\n        self.__timer = 0       # cooldown (s)\n        self.__dir = 1",
+   "note": {
+    "ru": "Закрытые поля врага: здоровье, урон, таймер атаки и направление ходьбы. __timer — «перезарядка»: без неё враг бил бы 60 раз в секунду и герой погибал бы мгновенно.",
+    "kk": "Жаудың жабық өрістері: денсаулық, зақым, шабуыл таймері және жүру бағыты. __timer — «қайта оқтау»: онсыз жау секундына 60 рет соғып, батыр бірден өлер еді.",
+    "en": "The enemy's private fields: health, damage, attack timer and walking direction. __timer is a \"cooldown\": without it the enemy would hit 60 times a second and the hero would die instantly."
+   }
+  },
+  {
+   "code": "        Enemy.count = Enemy.count + 1",
+   "note": {
+    "ru": "Родился новый враг — общий счётчик +1. Пишем Enemy.count, а не self.count, чтобы менялось одно общее число.",
+    "kk": "Жаңа жау туды — ортақ санауыш +1. Бір ортақ сан өзгеруі үшін self.count емес, Enemy.count деп жазамыз.",
+    "en": "A new enemy is born: the shared counter goes +1. We write Enemy.count, not self.count, so the one shared number changes."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def get_hp(self):\n        return self.__hp",
+   "note": {
+    "ru": "Геттер здоровья врага.",
+    "kk": "Жау денсаулығының геттері.",
+    "en": "A getter for the enemy's health."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def hit(self, n):\n        if not self.alive:\n            return                           # already defeated\n        self.__hp = self.__hp - n\n        if self.__hp <= 0:\n            self.kill()\n            Enemy.count = Enemy.count - 1",
+   "note": {
+    "ru": "Удар по врагу на n. Сначала проверка: если враг уже побеждён — выходим, иначе счётчик уменьшился бы дважды. Если здоровье дошло до 0: kill() убирает врага с экрана и счётчик −1.",
+    "kk": "Жауға n соққы. Алдымен тексеру: жау жеңіліп қойса — шығамыз, әйтпесе санауыш екі рет азаяр еді. Денсаулық 0-ге жетсе: kill() жауды экраннан алады және санауыш −1.",
+    "en": "Hit the enemy by n. First a check: if it is already defeated, stop, or the counter would go down twice. When health reaches 0, kill() removes the enemy from the screen and the counter goes −1."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def try_attack(self, hero):\n        if self.__timer == 0:\n            hero.hurt(self.__damage)\n            self.__timer = 1.0               # wait 1 second",
+   "note": {
+    "ru": "«Попробовать» ударить: только если таймер на нуле. Ударил — таймер снова 1 секунда. Враг сам решает, может ли он бить; игре это знать не нужно.",
+    "kk": "Соғып «көру»: тек таймер нөлде болса. Соқты — таймер қайтадан 1 секунд. Жау соға ала ма — өзі шешеді, ойынға оны білудің керегі жоқ.",
+    "en": "\"Try\" to hit: only when the timer is zero. After a hit the timer is 1 second again. The enemy decides on its own whether it can hit; the game does not need to know."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def update(self, game, dt):\n        self.__timer = max(0, self.__timer - dt)\n        self.walk(game, dt)",
+   "note": {
+    "ru": "Каждый кадр враг уменьшает таймер на dt и ходит. Обратите внимание: здесь self.walk(…), а не сама ходьба. Поэтому наследник может заменить только walk и ходить по-своему.",
+    "kk": "Әр кадрда жау таймерді dt-ге азайтып, жүреді. Назар аударыңыз: мұнда жүрудің өзі емес, self.walk(…). Сондықтан мұрагер тек walk-ты ауыстырып, өзінше жүре алады.",
+    "en": "Every frame the enemy lowers its timer by dt and walks. Note: here it is self.walk(…), not the walking itself. That is why a child can replace just walk and move its own way."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def walk(self, game, dt):                # patrol left-right\n        nx = self.x + 60 * dt * self.__dir\n        if nx < 0 or nx > game.width - self.w or (\n                game.tilemap is not None and game.tilemap.blocked(nx, self.y, self.w, self.h)):\n            self.__dir = -self.__dir\n        else:\n            self.x = nx\n        self.flip = self.__dir < 0",
+   "hide": {
+    "ru": "Обычная ходьба врага: влево-вправо, разворот у стены или края экрана. flip поворачивает картинку.",
+    "kk": "Жаудың қарапайым жүрісі: солға-оңға, қабырғада немесе экран шетінде бұрылады. flip суретті айналдырады.",
+    "en": "Ordinary enemy walking: left and right, turning at a wall or the screen edge. flip mirrors the picture."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class Slime(Enemy):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"slime\", 20, 5)",
+   "note": {
+    "ru": "Слизень — это Enemy с числами 20 здоровья и 5 урона. Весь класс в три строки: всё остальное он унаследовал.",
+    "kk": "Шламм — бұл 20 денсаулық және 5 зақымы бар Enemy. Бүкіл класс үш жолда: қалғанының бәрін мұраға алды.",
+    "en": "The slime is an Enemy with 20 health and 5 damage. The whole class is three lines: everything else is inherited."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class Ghost(Enemy):\n    def __init__(self, x, y):\n        super().__init__(x, y, \"ghost\", 40, 10)",
+   "note": {
+    "ru": "Призрак сильнее: 40 здоровья и 10 урона.",
+    "kk": "Елес күштірек: 40 денсаулық және 10 зақым.",
+    "en": "The ghost is stronger: 40 health and 10 damage."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def walk(self, game, dt):  # override: fly to hero",
+   "note": {
+    "ru": "Призрак переопределяет walk: не ходит туда-сюда, а летит к герою сквозь стены. update он не трогает — его вызовет update родителя Enemy.",
+    "kk": "Елес walk-ты қайта анықтайды: ары-бері жүрмей, қабырғалар арқылы батырға ұшады. update-ке тимейді — оны Enemy атасының update-і шақырады.",
+    "en": "The ghost overrides walk: instead of pacing it flies to the hero through walls. It leaves update alone — the parent Enemy's update will call it."
+   }
+  },
+  {
+   "code": "        hx, hy = game.hero.center()\n        mx, my = self.center()\n        dist = math.hypot(hx - mx, hy - my)\n        if dist > 1:\n            self.x = self.x + (hx - mx) / dist * 40 * dt\n            self.y = self.y + (hy - my) / dist * 40 * dt",
+   "hide": {
+    "ru": "Математика полёта: находим расстояние до героя и делаем шаг 40 пикселей в секунду в его сторону.",
+    "kk": "Ұшу математикасы: батырға дейінгі қашықтықты тауып, оған қарай секундына 40 пиксель қадам жасаймыз.",
+    "en": "Flight maths: find the distance to the hero and step 40 pixels per second toward them."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "class TreasureGame(Game):",
+   "note": {
+    "ru": "Сама игра — тоже объект. Наследник Game: окно, список entities и игровой цикл уже есть в движке.",
+    "kk": "Ойынның өзі де — объект. Game мұрагері: терезе, entities тізімі және ойын циклі қозғалтқышта бар.",
+    "en": "The game itself is an object too. A child of Game: the window, the entities list and the game loop already exist in the engine."
+   }
+  },
+  {
+   "code": "    def __init__(self):\n        super().__init__(640, 360, \"Treasure Hunter\")\n        self.restart()",
+   "note": {
+    "ru": "Окно 640×360 с заголовком, потом restart() — расставить всё по местам. Отдельный restart нужен, чтобы по Enter начать заново тем же кодом.",
+    "kk": "640×360 терезе тақырыбымен, сосын restart() — бәрін орнына қою. Enter басқанда сол кодпен қайта бастау үшін жеке restart керек.",
+    "en": "A 640×360 window with a title, then restart() puts everything in place. A separate restart lets Enter start again with the same code."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def restart(self):\n        Enemy.count = 0\n        self.entities = []\n        self.state = \"play\"\n        self.scored = False\n        self.tilemap = TileMap(MAP, 32, {\"#\": \"wall\", \".\": \"floor\"})\n        self.place()",
+   "hide": {
+    "ru": "Новая игра: обнулить Enemy.count, очистить список, состояние \"play\", загрузить карту и расставить объекты.",
+    "kk": "Жаңа ойын: Enemy.count-ты нөлдеу, тізімді тазалау, \"play\" күйі, картаны жүктеп, объектілерді орналастыру.",
+    "en": "New game: reset Enemy.count, clear the list, set state \"play\", load the map and place the objects."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def place(self):\n        m = self.tilemap\n        kinds = {\"c\": Coin, \"p\": Potion, \"t\": Trap, \"s\": Slime, \"g\": Ghost}\n        for ch in kinds:\n            for x, y in m.find(ch):\n                self.add(kinds[ch](x + 2, y + 2))\n            m.replace(ch, \".\")                 # floor under it\n        x, y = m.find(\"h\")[0]\n        self.hero = self.add(Hero(x + 2, y + 2))\n        m.replace(\"h\", \".\")",
+   "hide": {
+    "ru": "Читает карту: на месте каждой буквы создаёт объект нужного класса (c → Coin, s → Slime…) и добавляет его в игру.",
+    "kk": "Картаны оқиды: әр әріптің орнына керекті класс объектісін жасайды (c → Coin, s → Slime…) және ойынға қосады.",
+    "en": "Reads the map: for each letter it creates an object of the right class (c → Coin, s → Slime…) and adds it to the game."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def update(self, dt):",
+   "note": {
+    "ru": "Главный метод игры — тоже каждый кадр. Здесь встречаются все объекты.",
+    "kk": "Ойынның басты әдісі — бұл да әр кадрда. Мұнда барлық объектілер кездеседі.",
+    "en": "The main game method, also every frame. Here all the objects meet."
+   }
+  },
+  {
+   "code": "        if self.state != \"play\":\n            if self.pressed(\"enter\"):\n                self.restart()\n            return",
+   "hide": {
+    "ru": "Если игра уже закончилась, ждём Enter и начинаем заново.",
+    "kk": "Ойын бітсе, Enter-ді күтіп, қайта бастаймыз.",
+    "en": "If the game is over, wait for Enter and start again."
+   }
+  },
+  {
+   "code": "        super().update(dt)",
+   "note": {
+    "ru": "Родитель Game вызывает update(game, dt) у каждого объекта: герой ходит, враги патрулируют. Игре не нужно знать, кто как ходит.",
+    "kk": "Game атасы әр объектінің update(game, dt)-ін шақырады: батыр жүреді, жаулар күзетеді. Ойынға кімнің қалай жүретінін білудің керегі жоқ.",
+    "en": "The parent Game calls update(game, dt) on every object: the hero walks, enemies patrol. The game does not need to know how each one moves."
+   }
+  },
+  {
+   "code": "        for e in list(self.entities):",
+   "note": {
+    "ru": "Перебираем все объекты. list(…) — копия списка: во время цикла предметы исчезают, а менять список, по которому идёшь, нельзя.",
+    "kk": "Барлық объектілерді аралаймыз. list(…) — тізімнің көшірмесі: цикл кезінде заттар жоғалады, ал өзің жүріп жатқан тізімді өзгертуге болмайды.",
+    "en": "Go over every object. list(…) is a copy: items disappear during the loop, and you must not change a list while walking over it."
+   }
+  },
+  {
+   "code": "            if isinstance(e, Item) and e.collides(self.hero):\n                e.on_pick(self.hero)\n                e.kill()",
+   "note": {
+    "ru": "Если это любой предмет и герой на нём стоит: e.on_pick(hero), и предмет исчезает. Вот где работает полиморфизм: игра не спрашивает «монета или ловушка?», каждый класс сам знает, что делать.",
+    "kk": "Егер бұл кез келген зат болса және батыр оның үстінде тұрса: e.on_pick(hero), зат жоғалады. Полиморфизм осы жерде жұмыс істейді: ойын «тиын ба, тұзақ па?» деп сұрамайды, әр класс не істеу керегін өзі біледі.",
+    "en": "If it is any item and the hero stands on it: e.on_pick(hero), and the item disappears. This is where polymorphism works: the game never asks \"coin or trap?\", each class knows what to do."
+   }
+  },
+  {
+   "code": "            if isinstance(e, Enemy) and e.collides(self.hero):\n                if self.pressed(\"space\"):\n                    e.hit(20)\n                if e.alive:\n                    e.try_attack(self.hero)",
+   "note": {
+    "ru": "Если это враг рядом с героем: по пробелу герой бьёт его на 20. Если враг выжил, он пытается ударить в ответ. Игра просит, а враг сам решает (try_attack и таймер).",
+    "kk": "Егер бұл батырдың жанындағы жау болса: бос орын басылса, батыр оны 20-ға соғады. Жау тірі қалса, жауап қайтаруға тырысады. Ойын сұрайды, ал жау өзі шешеді (try_attack және таймер).",
+    "en": "If it is an enemy next to the hero: on space the hero hits it by 20. If the enemy survives, it tries to hit back. The game asks and the enemy decides (try_attack and the timer)."
+   }
+  },
+  {
+   "code": "        self.check_state()",
+   "note": {
+    "ru": "После всех встреч проверяем, не выиграл или не проиграл ли игрок.",
+    "kk": "Барлық кездесулерден кейін ойыншы жеңді ме, жеңілді ме — тексереміз.",
+    "en": "After all the meetings, check whether the player has won or lost."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def coins_left(self):\n        coins = [e for e in self.entities if isinstance(e, Coin) and e.alive]\n        return len(coins)",
+   "hide": {
+    "ru": "Считает, сколько монет ещё лежит на карте.",
+    "kk": "Картада әлі қанша тиын жатқанын санайды.",
+    "en": "Counts how many coins are still on the map."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def check_state(self):\n        if not self.hero.is_alive():\n            self.state = \"lose\"",
+   "note": {
+    "ru": "Герой погиб — проигрыш. Игра не лезет в __health, а спрашивает is_alive(): если правила здоровья поменяются, этот код останется прежним.",
+    "kk": "Батыр өлді — жеңіліс. Ойын __health-ке кірмей, is_alive() деп сұрайды: денсаулық ережелері өзгерсе де, бұл код өзгермейді.",
+    "en": "The hero died: game over. The game does not touch __health, it asks is_alive(): if the health rules change, this code stays the same."
+   }
+  },
+  {
+   "code": "        elif self.coins_left() == 0:\n            self.state = \"win\"\n            if not self.scored:\n                self.scored = True\n                self.report_score(self.hero.get_score())",
+   "note": {
+    "ru": "Монет не осталось — победа. scored следит, чтобы счёт отправили только один раз, а не 60 раз в секунду.",
+    "kk": "Тиын қалмады — жеңіс. scored есептің секундына 60 рет емес, бір-ақ рет жіберілуін қадағалайды.",
+    "en": "No coins left: victory. scored makes sure the score is sent only once, not 60 times a second."
+   }
+  },
+  {
+   "code": ""
+  },
+  {
+   "code": "    def draw_ui(self, screen):\n        hp = self.hero.get_health()\n        screen.rect(0, 0, 640, 30, \"#0b1020\")\n        screen.rect(10, 8, 104, 16, \"#333\")\n        screen.rect(12, 10, hp, 12, \"#ef233c\")\n        screen.text(\"Score: \" + str(self.hero.get_score()), 130, 7, 16, \"#ffd166\")\n        screen.text(\"Coins left: \" + str(self.coins_left()), 300, 7, 16, \"white\")\n        if self.state != \"play\":\n            screen.rect(140, 125, 360, 110, \"#0b1020\")\n        if self.state == \"win\":\n            screen.text(\"YOU WIN!\", 320, 150, 40, \"#ffd166\", \"center\")\n        if self.state == \"lose\":\n            screen.text(\"GAME OVER\", 320, 150, 40, \"#ef233c\", \"center\")\n        if self.state != \"play\":\n            screen.text(\"Enter = play again\", 320, 200, 18, \"white\", \"center\")",
+   "hide": {
+    "ru": "Рисует полоску здоровья, счёт, число монет и надписи YOU WIN / GAME OVER. Здоровье и очки берёт через геттеры.",
+    "kk": "Денсаулық жолағын, есепті, тиын санын және YOU WIN / GAME OVER жазуларын салады. Денсаулық пен ұпайды геттерлер арқылы алады.",
+    "en": "Draws the health bar, the score, the coin count and the YOU WIN / GAME OVER texts. Health and score come through getters."
+   }
+  },
+  {
+   "code": "\n"
+  },
+  {
+   "code": "TreasureGame().run()",
+   "note": {
+    "ru": "Последняя строка: создаём объект игры и запускаем цикл. Всё, что выше, — только чертежи; ожить они могут только здесь.",
+    "kk": "Соңғы жол: ойын объектісін жасап, циклді іске қосамыз. Жоғарыдағының бәрі — тек сызбалар; олар тек осы жерде жанданады.",
+    "en": "The last line: create the game object and start the loop. Everything above is only blueprints; they come alive only here."
+   }
+  }
+ ]
 };

@@ -50,7 +50,6 @@
   <dialog id="view-dialog" class="confirm-dialog wide-dialog">
     <div class="row spread"><h3 id="vd-title" style="margin:0"></h3><button type="button" class="secondary small" id="vd-close" data-i18n="close"></button></div>
     <div class="pm-blockly pm-blockly-view" id="vd-blocks"></div>
-    <details style="margin-top:8px"><summary class="muted" data-i18n="pm_show_python"></summary><pre class="code-view" id="vd-code"></pre></details>
   </dialog>
   <script>
     const code = (new URLSearchParams(location.search).get('code') || '').trim().toUpperCase();
@@ -223,6 +222,7 @@
         el('div', { class: 'card' },
           el('h2', { style: 'margin-top:0' }, t('pm_s1_title')),
           el('p', { class: 'muted' }, t('pm_s1_intro'))),
+        tourCard(),
         el('div', { class: 'pm-sandbox' },
           el('div', { class: 'card pm-exps' }, el('div', { class: 'row spread' }, el('b', {}, t('pm_sb_experiments')), count), cards),
           el('div', { class: 'card' },
@@ -234,6 +234,24 @@
               } }, t('cw_reset'))),
             area)),
         form);
+    }
+
+    // Разбор Treasure Hunter: код и объяснение «что и зачем» рядом; служебные части свёрнуты.
+    function tourCard() {
+      const rows = (PG.tour || []).map((x) => {
+        if (x.hide) {
+          return el('details', { class: 'pm-tour-hide' },
+            el('summary', {}, el('span', { class: 'pm-tour-tag' }, '⚙️ ' + t('pm_tour_hidden')), ' ', el('span', { class: 'muted' }, tr(x.hide))),
+            el('pre', { class: 'pm-tour-code' }, x.code));
+        }
+        if (!x.note) return null;
+        return el('div', { class: 'pm-tour-row' }, el('pre', { class: 'pm-tour-code' }, x.code), el('div', { class: 'pm-tour-note' }, tr(x.note)));
+      });
+      return el('details', { class: 'card pm-tour', open: true },
+        el('summary', {}, el('h2', { style: 'display:inline; margin:0' }, '📖 ' + t('pm_tour_title'))),
+        el('p', { class: 'muted small' }, t('pm_tour_intro')),
+        el('div', { class: 'pm-tour-head' }, el('b', {}, t('pm_tour_code')), el('b', {}, t('pm_tour_why'))),
+        rows);
     }
 
     function reflectionForm() {
@@ -299,10 +317,67 @@
     function stage2() {
       const tk = myTask();
       const p = PG.problems[tk.key];
-      return el('div', {}, problemCard(tk, p), swapBox(), editorCard(tk, p));
+      if (!isFound(tk)) return el('div', {}, problemCard(tk, p, false), swapBox(), hunt(tk, p));
+      return el('div', {}, problemCard(tk, p, true), swapBox(), editorCard(tk, p));
     }
 
-    function problemCard(tk, p) {
+    // Нашёл ли ученик сломанный метод (или уже работал над ним — тогда есть сохранённые блоки).
+    const foundKey = (tk) => storeKey + ':found:' + tk.id;
+    function isFound(tk) {
+      if ((data.solutions[tk.id] || {}).blocks) return true;
+      try { return localStorage.getItem(foundKey(tk)) === '1'; } catch { return false; }
+    }
+
+    // Все классы и методы игры (без кода): из логики игры, вместо #@key — метод проблемы.
+    function classMap(g) {
+      const classes = [];
+      let cur = null;
+      for (const line of g.logic.split('\n')) {
+        let m;
+        if ((m = line.match(/^class (\w+)(?:\((\w+)\))?:/))) classes.push(cur = { name: m[1], parent: m[2] || '', methods: [] });
+        else if (cur && (m = line.match(/^    def (\w+)\(/)) && m[1] !== '__init__') cur.methods.push(m[1]);
+        else if (cur && (m = line.match(/^#@(\w+)/)) && PG.problems[m[1]]) cur.methods.push(PG.problems[m[1]].method);
+      }
+      return classes.filter((c) => c.methods.length);
+    }
+
+    // Этап 2, шаг 1: ученик сам ищет, какой метод сломан. Видит только симптом, игру и список классов.
+    function hunt(tk, p) {
+      const g = PG.games.find((x) => x.id === p.game);
+      const msg = el('p', { class: 'pm-hunt-msg' });
+      let wrong = 0;
+      try { wrong = Number(localStorage.getItem(foundKey(tk) + ':wrong')) || 0; } catch {}
+      const tries = el('span', { class: 'muted small' });
+      const showTries = () => { tries.textContent = wrong ? t('pm_hunt_wrong_n').replace('{n}', wrong) : ''; };
+      showTries();
+      const pick = (cls, m, btn) => {
+        if (cls === p.cls && m === p.method) {
+          try { localStorage.setItem(foundKey(tk), '1'); } catch {}
+          showToast('🎯 ' + t('pm_hunt_ok'));
+          render();
+          return;
+        }
+        wrong++;
+        try { localStorage.setItem(foundKey(tk) + ':wrong', String(wrong)); } catch {}
+        btn.classList.add('wrong'); btn.disabled = true;
+        msg.textContent = '❌ ' + t(m === p.method ? 'pm_hunt_same_name' : 'pm_hunt_no').replace('{m}', cls + '.' + m + '()');
+        showTries();
+      };
+      return el('div', { class: 'card pm-hunt' },
+        el('h2', { style: 'margin-top:0' }, '🔎 ' + t('pm_hunt_title')),
+        el('p', {}, t('pm_hunt_intro')),
+        el('div', { class: 'pm-classes' }, classMap(g).map((c) =>
+          el('div', { class: 'pm-class' },
+            el('div', { class: 'pm-class-name' }, el('b', {}, c.name), c.parent ? el('span', { class: 'muted small' }, ' (' + c.parent + ')') : null),
+            c.methods.map((m) => {
+              const btn = el('button', { type: 'button', class: 'pm-method' }, m + '()');
+              btn.addEventListener('click', () => pick(c.name, m, btn));
+              return btn;
+            })))),
+        el('div', { class: 'row spread' }, msg, tries));
+    }
+
+    function problemCard(tk, p, found) {
       const g = PG.games.find((x) => x.id === p.game);
       const hint = el('p', { class: 'notice small', hidden: true }, '💡 ', tr(p.hint));
       const screen = GameKit.stage({});
@@ -317,16 +392,18 @@
       return el('div', { class: 'card pm-problem' },
         el('div', { class: 'row spread' },
           el('span', { class: 'badge' }, `${tr(g.title)} · ${t('pm_problem_n').replace('{n}', p.n)}`),
-          el('span', { class: 'muted small' }, `${p.cls}.${p.method}()`)),
+          found ? el('span', { class: 'muted small' }, `${p.cls}.${p.method}()`) : null),
         el('h2', {}, tr(p.title)),
-        el('div', { class: 'pm-two' },
-          el('div', {}, el('b', {}, '🐞 ' + t('pm_what_broken')), el('p', {}, tr(p.story))),
-          el('div', {}, el('b', {}, '🎯 ' + t('pm_what_todo')), el('p', {}, tr(p.goal)))),
+        found
+          ? el('div', { class: 'pm-two' },
+            el('div', {}, el('b', {}, '🐞 ' + t('pm_what_broken')), el('p', {}, tr(p.story))),
+            el('div', {}, el('b', {}, '🎯 ' + t('pm_what_todo')), el('p', {}, tr(p.goal))))
+          : el('div', {}, el('b', {}, '🐞 ' + t('pm_what_broken')), el('p', {}, tr(p.story))),
         el('p', { class: 'muted small' }, tr(g.about)),
         el('div', { class: 'row' },
           el('button', { type: 'button', class: 'secondary small', onclick: () => play(false) }, '▶ ' + t('pm_play_broken')),
-          el('button', { type: 'button', class: 'secondary small', onclick: () => play(true) }, '▶ ' + t('pm_play_mine')),
-          el('button', { type: 'button', class: 'secondary small', onclick: () => { hint.hidden = !hint.hidden; } }, '💡 ' + t('pm_hint'))),
+          found ? el('button', { type: 'button', class: 'secondary small', onclick: () => play(true) }, '▶ ' + t('pm_play_mine')) : null,
+          found ? el('button', { type: 'button', class: 'secondary small', onclick: () => { hint.hidden = !hint.hidden; } }, '💡 ' + t('pm_hint')) : null),
         hint, gameBox);
     }
 
@@ -368,7 +445,6 @@
     // Редактор блоков для задачи tk (этап 2 — своя, этап 3 — любая своей игры).
     function editorCard(tk, p, { onSolved } = {}) {
       const host = el('div', { class: 'pm-blockly' }, el('p', { class: 'muted', style: 'padding:16px' }, t('pm_loading_blocks')));
-      const pyBox = el('pre', { class: 'code-view pm-py' });
       const status = el('span', { class: 'muted small' });
       const saveState = el('span', { class: 'muted small' });
       const results = el('div', { class: 'pm-results' });
@@ -378,7 +454,6 @@
       let state = sol.blocks || null;
       try { const d = localStorage.getItem(storeKey + ':blocks:' + tk.id); if (d) state = JSON.parse(d).state || state; } catch {}
       let view = null, saveTimer = null;
-      const showPy = () => { if (view) pyBox.textContent = view.code(); };
       async function save() {
         clearTimeout(saveTimer); saveTimer = null;
         if (!view) return;
@@ -391,7 +466,6 @@
         }
       }
       const changed = () => {
-        showPy();
         saveState.textContent = t('cw_saving');
         try { localStorage.setItem(storeKey + ':blocks:' + tk.id, JSON.stringify({ at: Date.now(), state: view.state() })); } catch {}
         clearTimeout(saveTimer);
@@ -413,7 +487,7 @@
           const s = data.solutions[tk.id] || (data.solutions[tk.id] = {});
           Object.assign(s, { passed: chk.passed, total: chk.total });
           if (chk.solved && !s.solvedAt) s.solvedAt = new Date().toISOString();
-          results.replaceChildren(ProblemKit.resultsView(p, tk, res, chk));
+          results.replaceChildren(ProblemKit.resultsView(p, tk, res, chk, { hideCode: true }));
           if (chk.solved && onSolved) onSolved();
           else if (chk.solved && tk.id === data.taskId) {
             results.prepend(el('div', { class: 'pm-win' }, el('h2', {}, '🎉 ' + t('pm_solved_title')), el('p', {}, t('pm_solved_text')),
@@ -432,8 +506,7 @@
       const card = el('div', { class: 'card pm-editor' },
         el('div', { class: 'row spread' }, el('h2', { style: 'margin:0' }, '🧩 ' + t('pm_blocks_title')), saveState),
         el('p', { class: 'muted small' }, t(p.override ? 'pm_blocks_intro_override' : 'pm_blocks_intro').replace('{m}', `${p.cls}.${p.method}`)),
-        el('div', { class: 'pm-work' }, host,
-          el('div', { class: 'pm-side' }, el('b', {}, t('pm_python')), el('p', { class: 'muted small' }, t('pm_python_hint')), pyBox)),
+        el('div', { class: 'pm-work pm-work-solo' }, host),
         el('div', { class: 'row', style: 'margin-top:10px' }, checkBtn, resetBtn, status),
         el('p', { class: 'muted small' }, t('pm_tests_info').replace('{n}', (tk.tests || []).length)),
         results);
@@ -445,7 +518,6 @@
             await ProblemBlocks.load();
             host.replaceChildren();
             view = ProblemBlocks.mount(host, p, { state: state || p.start, onChange: changed });
-            showPy();
             new ResizeObserver(() => view && view.resize()).observe(host);
           } catch (err) { host.replaceChildren(el('p', { class: 'error', style: 'padding:16px' }, err.message)); }
         },
@@ -516,7 +588,7 @@
       const p = PG.problems[tk.key];
       if (editor) { editor.dispose(); editor = null; }
       const box = document.getElementById('pm-edit');
-      box.replaceChildren(problemCard(tk, p), editorCard(tk, p, { onSolved: () => { showToast(t('pm_help_done')); loadRoom(true); } }));
+      box.replaceChildren(problemCard(tk, p, true), editorCard(tk, p, { onSolved: () => { showToast(t('pm_help_done')); loadRoom(true); } }));
       editor.mount();
       box.scrollIntoView({ behavior: 'smooth' });
     }
@@ -570,7 +642,6 @@
       dlg.showModal();
       await ProblemBlocks.load();
       const v = ProblemBlocks.mount(host, p, { state: m.blocks, readOnly: true });
-      document.getElementById('vd-code').textContent = v.code();
       const close = () => { v.dispose(); dlg.close(); dlg.removeEventListener('close', close); };
       dlg.addEventListener('close', close);
     }

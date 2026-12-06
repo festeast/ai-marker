@@ -484,6 +484,53 @@ Object.assign(I18N.en, {
   pmt_checks: 'checks: {n}',
 });
 // Турецкий интерфейс режима — английский текст.
+// Этап 1: разбор кода; этап 2: поиск сломанного метода.
+Object.assign(I18N.ru, {
+  pm_s1_intro: 'Это игра Treasure Hunter из презентации. Сначала прочитайте разбор кода: рядом с каждой строкой написано, что она делает и зачем она так написана. Потом выполните хотя бы 3 опыта: меняйте код, нажимайте «Запустить» и смотрите, что изменилось. Кнопка «Начать заново» вернёт исходный код.',
+  pm_tour_title: 'Разбор кода',
+  pm_tour_intro: 'Слева — код, справа — объяснение. Серые свёрнутые блоки — служебная часть: её знать не обязательно, но можно открыть и посмотреть.',
+  pm_tour_hidden: 'Служебная часть — знать не обязательно',
+  pm_tour_code: 'Код',
+  pm_tour_why: 'Что делает и зачем',
+  pm_hunt_title: 'Сначала найдите, где ошибка',
+  pm_hunt_intro: 'Вы знаете только, что сломалось в игре. Запустите «Игра сейчас (с ошибкой)», понаблюдайте и подумайте: какой метод какого класса за это отвечает? Нажмите на него. Когда угадаете, откроется редактор блоков.',
+  pm_hunt_ok: 'Верно! Это сломанный метод.',
+  pm_hunt_no: '{m} работает правильно. Посмотрите на игру ещё раз: кто отвечает за то, что сломалось?',
+  pm_hunt_same_name: 'Метод с таким именем есть, но в {m} ошибки нет. Подумайте, у какого класса этот метод работает не так.',
+  pm_hunt_wrong_n: 'неверных попыток: {n}',
+  pm_blocks_intro: 'Это метод {m} в блоках — сейчас с ошибкой. Исправьте его: перетаскивайте блоки из меню слева, лишние — в корзину. Кода на Python здесь не видно: думайте блоками.',
+});
+Object.assign(I18N.kk, {
+  pm_s1_intro: 'Бұл — презентациядағы Treasure Hunter ойыны. Алдымен код талдауын оқыңыз: әр жолдың жанында оның не істейтіні және неге солай жазылғаны айтылған. Сосын кемінде 3 тәжірибе жасаңыз: кодты өзгертіп, «Іске қосу» батырмасын басып, не өзгергенін қараңыз. «Қайта бастау» бастапқы кодты қайтарады.',
+  pm_tour_title: 'Код талдауы',
+  pm_tour_intro: 'Сол жақта — код, оң жақта — түсіндірме. Сұр жиналған блоктар — қызметтік бөлік: оны білу міндетті емес, бірақ ашып қарауға болады.',
+  pm_tour_hidden: 'Қызметтік бөлік — білу міндетті емес',
+  pm_tour_code: 'Код',
+  pm_tour_why: 'Не істейді және неге',
+  pm_hunt_title: 'Алдымен қате қайда екенін табыңыз',
+  pm_hunt_intro: 'Сіз тек ойында не бұзылғанын білесіз. «Қазіргі ойын (қатесімен)» іске қосып, бақылап, ойланыңыз: бұған қай кластың қай әдісі жауап береді? Соны басыңыз. Тапқанда блок редакторы ашылады.',
+  pm_hunt_ok: 'Дұрыс! Бұзылған әдіс осы.',
+  pm_hunt_no: '{m} дұрыс жұмыс істейді. Ойынға тағы қараңыз: бұзылған нәрсеге кім жауап береді?',
+  pm_hunt_same_name: 'Мұндай атты әдіс бар, бірақ {m} ішінде қате жоқ. Бұл әдіс қай класта дұрыс істемейтінін ойлаңыз.',
+  pm_hunt_wrong_n: 'қате әрекет: {n}',
+  pm_blocks_intro: 'Бұл — блоктардағы {m} әдісі, қазір қатесі бар. Оны түзетіңіз: блоктарды сол жақтағы мәзірден сүйреңіз, артығын себетке тастаңыз. Мұнда Python коды көрінбейді: блоктармен ойлаңыз.',
+});
+Object.assign(I18N.en, {
+  pm_s1_intro: 'This is the Treasure Hunter game from the slides. First read the code tour: next to every line it says what the line does and why it is written that way. Then do at least 3 experiments: change the code, press Run and see what changed. "Start over" brings back the original code.',
+  pm_tour_title: 'Code tour',
+  pm_tour_intro: 'Code on the left, explanation on the right. Grey folded blocks are helper parts: you do not need to know them, but you may open them.',
+  pm_tour_hidden: 'Helper part — no need to know it',
+  pm_tour_code: 'Code',
+  pm_tour_why: 'What it does and why',
+  pm_hunt_title: 'First find where the bug is',
+  pm_hunt_intro: 'You only know what broke in the game. Run "Game now (with the bug)", watch, and think: which method of which class is responsible? Click it. When you guess right, the block editor opens.',
+  pm_hunt_ok: 'Correct! This is the broken method.',
+  pm_hunt_no: '{m} works correctly. Look at the game again: who is responsible for what broke?',
+  pm_hunt_same_name: 'A method with this name exists, but {m} has no bug. Think about which class gets this method wrong.',
+  pm_hunt_wrong_n: 'wrong guesses: {n}',
+  pm_blocks_intro: 'This is the method {m} in blocks — it has a bug now. Fix it: drag blocks from the menu on the left, drop extra ones in the bin. There is no Python code here: think in blocks.',
+});
+
 for (const k of Object.keys(I18N.en)) if (/^(pm|pmx|pmb|pmt)_|^title_problem$|^hk_mode_problem|^err_(problem|swap|too_fast)/.test(k) && !I18N.tr[k]) I18N.tr[k] = I18N.en[k];
 
 const PM_TOPICS = ['class', 'enc', 'inherit', 'poly', 'static', 'loop'];

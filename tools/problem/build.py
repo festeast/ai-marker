@@ -160,7 +160,8 @@ def check_games():
 def write_js(games, problems):
     path = os.path.join(ROOT, 'public', 'problem-games.js')
     sandbox = open(os.path.join(HERE, 'treasure-hunter.py')).read()
-    data = json.dumps({'games': games, 'problems': problems, 'sandbox': sandbox}, ensure_ascii=False, indent=1)
+    from tour import build_tour
+    data = json.dumps({'games': games, 'problems': problems, 'sandbox': sandbox, 'tour': build_tour(sandbox)}, ensure_ascii=False, indent=1)
     with open(path, 'w') as f:
         f.write('// Создано tools/problem/build.py из tools/problem/content.py — не править вручную.\n')
         f.write('// Режим «Решение проблемы»: 3 игры × 7 проблем. Здесь игры со «сломанными» методами,\n')

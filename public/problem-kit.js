@@ -72,7 +72,7 @@ const ProblemKit = (() => {
     return t('pmx_diff');
   }
 
-  function resultsView(p, task, res, chk) {
+  function resultsView(p, task, res, chk, opts = {}) {
     const box = el('div', {});
     box.append(el('p', { class: chk.solved ? 'pm-sum ok' : 'pm-sum' }, (chk.solved ? '✅ ' : '❌ ') +
       t('pm_passed').replace('{p}', chk.passed).replace('{n}', chk.total)));
@@ -83,7 +83,7 @@ const ProblemKit = (() => {
       const row = el('details', { class: 'pm-test ' + (ok ? 'ok' : 'bad'), open: !ok && res.findIndex((y, j) => !(chk.tests[j] || {}).ok) === i },
         el('summary', {}, el('span', { class: 'pm-mark' }, ok ? '✓' : '✗'), ' ', name),
         el('div', { class: 'pm-test-body' },
-          el('div', {}, el('span', { class: 'muted small' }, t('pm_test_code')), el('pre', { class: 'code-view' }, x.code)),
+          opts.hideCode ? null : el('div', {}, el('span', { class: 'muted small' }, t('pm_test_code')), el('pre', { class: 'code-view' }, x.code)),
           el('div', { class: 'pm-two' },
             el('div', {}, el('span', { class: 'muted small' }, t('pm_expected')), el('pre', { class: 'code-view' }, x.output || ' ')),
             el('div', {}, el('span', { class: 'muted small' }, t('pm_got')),

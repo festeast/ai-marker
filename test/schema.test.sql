@@ -1195,6 +1195,13 @@ select problem_overview(:pm_id) as ov \gset
 select pg_temp.check(jsonb_array_length(:'ov'::jsonb->'students') = 3 and :'ov'::jsonb->'students'->0->'reflection'->'rate'->>'class' = '5', 'учитель видит учеников и рефлексию');
 select pg_temp.check(jsonb_array_length(problem_teacher_room(:pm_id, :'rm'::jsonb->>'room')->'messages') = 1, 'учитель видит чат');
 select pg_temp.check((problem_set_bonus(:pm_id, 50)->>'bonus')::int = 50, 'экстра-баллы');
+select problem_set_lang(:pm_id, 'en');
+select pg_temp.check(problem_overview(:pm_id)->>'lang' = 'en', 'язык урока');
+select pg_temp.check(classwork_by_code(problem_overview(:pm_id)->>'code')->>'lang' = 'en', 'язык урока виден ученику');
+select copy_classwork(:pm_id, 'PM2')->>'id' as pm2_id \gset
+select pg_temp.check(problem_overview(:pm2_id)->>'lang' = 'en', 'копия сохраняет язык урока');
+select problem_set_lang(:pm_id, '');
+select pg_temp.check(problem_overview(:pm_id)->>'lang' is null, 'язык урока снят');
 select problem_assign((problem_attempt(:'p3')->>'me')::bigint, null);
 select problem_delete_message(:m1);
 reset request.jwt.claim.sub;

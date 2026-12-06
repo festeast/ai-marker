@@ -26,6 +26,13 @@
           <label><input type="radio" name="mode" value="hackathon"><span><b data-i18n="hk_mode_hackathon"></b><span class="muted small" data-i18n="hk_mode_hackathon_hint"></span></span></label>
           <label><input type="radio" name="mode" value="problem"><span><b data-i18n="hk_mode_problem"></b><span class="muted small" data-i18n="hk_mode_problem_hint"></span></span></label>
         </div>
+        <div id="lang-box" hidden>
+          <label for="lesson-lang" data-i18n="pmt_lang"></label>
+          <select id="lesson-lang" style="max-width:260px">
+            <option value="" data-i18n="pmt_lang_any"></option>
+            <option value="en">English</option><option value="ru">Русский</option><option value="kk">Қазақша</option><option value="tr">Türkçe</option>
+          </select>
+        </div>
         <div class="error" id="err"></div>
         <button type="submit" data-i18n="create"></button>
       </form>
@@ -81,6 +88,9 @@
       if (!confirm(q)) return;
       try { await rpc('delete_classwork', { p_id: x.id }); await load(); } catch (err) { showPageError(err); }
     }
+    for (const r of document.querySelectorAll('input[name=mode]')) {
+      r.addEventListener('change', () => { document.getElementById('lang-box').hidden = document.querySelector('input[name=mode]:checked').value !== 'problem'; });
+    }
     document.getElementById('new-cw').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
@@ -89,6 +99,8 @@
           p_class_name: document.getElementById('class').value,
           p_mode: document.querySelector('input[name=mode]:checked').value,
         });
+        const lessonLang = document.getElementById('lesson-lang').value;
+        if (cw.mode === 'problem' && lessonLang) await rpc('problem_set_lang', { p_id: cw.id, p_lang: lessonLang });
         location.href = (cw.mode === 'problem' ? 'problem-edit.html?id=' : 'classwork-edit.html?id=') + cw.id;
       } catch (err) { showPageError(err); }
     });

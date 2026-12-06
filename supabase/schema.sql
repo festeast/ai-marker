@@ -2266,6 +2266,9 @@ begin
   returning * into n;
   insert into classwork_tasks (classwork_id, position, title, text, lang, starter, reference, tests, kind, game, points, hints)
   select n.id, position, title, text, lang, starter, reference, tests, kind, game, points, hints from classwork_tasks where classwork_id = c.id;
+  if c.mode = 'problem' then
+    update classworks set lesson_lang = c.lesson_lang, bonus_points = c.bonus_points where id = n.id returning * into n;
+  end if;
   return _classwork_json(n);
 end $$;
 
@@ -2356,7 +2359,7 @@ declare c classworks;
 begin
   select * into c from classworks where code = upper(trim(p_code));
   if not found then raise exception 'classwork_not_found'; end if;
-  return jsonb_build_object('title', c.title, 'code', c.code, 'isOpen', c.is_open, 'mode', c.mode);
+  return jsonb_build_object('title', c.title, 'code', c.code, 'isOpen', c.is_open, 'mode', c.mode, 'lang', c.lesson_lang);
 end $$;
 
 create or replace function public.join_classwork(p_code text, p_name text) returns uuid
@@ -2879,6 +2882,8 @@ end $$;
 --         problem_likes); можно чинить и другие проблемы своей игры. Игра собрана, когда все 7 проблем
 --         решены участниками комнаты; первая собранная игра даёт каждому участнику bonus_points.
 alter table public.classworks add column if not exists bonus_points int not null default 30;
+-- Язык урока для учеников (null — как выбрал сам ученик).
+alter table public.classworks add column if not exists lesson_lang text;
 alter table public.classwork_students add column if not exists problem_task_id bigint references public.classwork_tasks(id) on delete set null;
 alter table public.classwork_students add column if not exists sandbox jsonb;
 alter table public.classwork_students add column if not exists reflection jsonb;
@@ -3210,7 +3215,7 @@ language plpgsql stable security definer set search_path = public as $$
 declare c classworks := _own_classwork(p_id);
 begin
   if c.mode <> 'problem' then raise exception 'invalid_request'; end if;
-  return _classwork_json(c) || jsonb_build_object('bonus', c.bonus_points,
+  return _classwork_json(c) || jsonb_build_object('bonus', c.bonus_points, 'lang', c.lesson_lang,
     'tasks', (select coalesce(jsonb_agg(jsonb_build_object('id', t.id, 'key', t.game->>'key', 'reference', t.reference,
         'tests', jsonb_array_length(t.tests)) order by t.position), '[]'::jsonb) from classwork_tasks t where t.classwork_id = c.id),
     'board', _pm_board(c.id),
@@ -3268,6 +3273,15 @@ language plpgsql security definer set search_path = public as $$
 declare c classworks := _own_classwork(p_id);
 begin
   update classworks set brief = nullif(left(trim(coalesce(p_brief, '')), 5000), '') where id = c.id;
+end $$;
+
+-- Учитель: язык урока для учеников ('ru', 'kk', 'en', 'tr'; пусто — каждый выбирает сам).
+create or replace function public.problem_set_lang(p_id bigint, p_lang text) returns void
+language plpgsql security definer set search_path = public as $$
+declare c classworks := _own_classwork(p_id);
+begin
+  if nullif(p_lang, '') is not null and p_lang not in ('ru', 'kk', 'en', 'tr') then raise exception 'invalid_request'; end if;
+  update classworks set lesson_lang = nullif(p_lang, '') where id = c.id;
 end $$;
 
 -- Учитель: экстра-баллы первой собранной игре; выдать проблему ученику вручную (p_task null — вернуть на этап 1).

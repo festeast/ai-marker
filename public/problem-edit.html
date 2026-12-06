@@ -24,6 +24,15 @@
       <div class="row"><span class="code-box" id="code"></span><button class="secondary small" id="copy-code" data-i18n="copy"></button></div>
       <label data-i18n="link"></label>
       <div class="row"><a id="link" target="_blank"></a><button class="secondary small" id="copy-link" data-i18n="copy"></button></div>
+      <label for="lesson-lang" data-i18n="pmt_lang"></label>
+      <div class="row">
+        <select id="lesson-lang" style="max-width:260px;margin:0">
+          <option value="" data-i18n="pmt_lang_any"></option>
+          <option value="en">English</option><option value="ru">Русский</option><option value="kk">Қазақша</option><option value="tr">Türkçe</option>
+        </select>
+        <span class="muted small" id="lang-msg"></span>
+      </div>
+      <p class="muted small" data-i18n="pmt_lang_hint"></p>
       <label for="brief" data-i18n="hk_brief_title"></label>
       <textarea id="brief" rows="2" maxlength="5000"></textarea>
       <div class="row" style="margin-top:12px">
@@ -109,6 +118,7 @@
       document.getElementById('toggle').textContent = t(ov.isOpen ? 'cw_close_btn' : 'cw_open_btn');
       if (document.activeElement !== document.getElementById('brief') && !briefDirty) document.getElementById('brief').value = ov.brief || '';
       if (document.activeElement !== document.getElementById('bonus')) document.getElementById('bonus').value = ov.bonus;
+      if (document.activeElement !== document.getElementById('lesson-lang')) document.getElementById('lesson-lang').value = ov.lang || '';
       showWatch();
     }
     let briefDirty = false;
@@ -152,6 +162,14 @@
         watchDirty = false; Object.assign(ov, res); showWatch();
         msg.className = 'ok small'; msg.textContent = t('saved');
       } catch (err) { msg.className = 'error small'; msg.textContent = err.message; }
+    });
+    document.getElementById('lesson-lang').addEventListener('change', async (e) => {
+      const msg = document.getElementById('lang-msg');
+      try {
+        await rpc('problem_set_lang', { p_id: id, p_lang: e.target.value });
+        ov.lang = e.target.value || null;
+        msg.textContent = t('saved');
+      } catch (err) { msg.textContent = err.message; }
     });
     document.getElementById('bonus-save').addEventListener('click', async () => {
       const msg = document.getElementById('bonus-msg');

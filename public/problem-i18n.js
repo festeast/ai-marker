@@ -677,6 +677,34 @@ Object.assign(I18N.en, {
   pm_screen_edit: '✎ writing',
   pm_screen_bug: '✗ still has the bug',
 });
+// Этап 3: весь код своего метода ученик пишет сам (только строка def готова).
+Object.assign(I18N.ru, {
+  pm_team_intro: 'Теперь команда собирает игру на Python. У каждого своё место в общем файле игры: там стоит только первая строка вашего метода (def). Весь код метода напишите сами на Python — по своему решению в блоках. Игра собрана, когда все 7 методов прошли тесты. Команда, которая первой соберёт игру, получит +{n} баллов каждому.',
+  pm_py_intro: 'Это ваше место в общем файле игры. Готова только первая строка def — весь код метода напишите сами, переводя свои блоки (справа) в Python. Вставлять код нельзя, только печатать. Tab — отступ. Потом нажмите «Проверить метод».',
+  pm_py_reset_q: 'Стереть всё, что вы написали, и оставить только строку def?',
+  pm_py_no_paste: 'Здесь код нужно напечатать самому — вставка не работает.',
+  pm_py_err_empty: 'В методе {m} пока нет кода. Напишите под строкой def, что он должен делать (с отступом 4 пробела).',
+  pm_screen_intro: 'Здесь весь код вашей игры. Цветом выделены 7 мест команды: видно, кто что пишет. Зелёное — метод прошёл тесты, жёлтое — пишут сейчас, красное — ещё не написан.',
+  pm_screen_bug: '✗ ещё не написан',
+});
+Object.assign(I18N.kk, {
+  pm_team_intro: 'Енді команда ойынды Python-да жинайды. Ортақ ойын файлында әркімнің өз орны бар: онда әдісіңіздің тек бірінші жолы (def) тұр. Әдістің бүкіл кодын блоктардағы шешіміңіз бойынша Python-да өзіңіз жазыңыз. Барлық 7 әдіс тесттен өткенде ойын жиналады. Ойынды бірінші жинаған команданың әр мүшесі +{n} ұпай алады.',
+  pm_py_intro: 'Бұл — ортақ ойын файлындағы сіздің орныңыз. Тек бірінші def жолы дайын — әдістің бүкіл кодын блоктарыңызды (оң жақта) Python-ға аударып, өзіңіз жазыңыз. Кодты қоюға болмайды, тек теру. Tab — шегініс. Сосын «Әдісті тексеру» басыңыз.',
+  pm_py_reset_q: 'Жазғаныңыздың бәрін өшіріп, тек def жолын қалдыру керек пе?',
+  pm_py_no_paste: 'Мұнда кодты өзіңіз теруіңіз керек — қою жұмыс істемейді.',
+  pm_py_err_empty: '{m} әдісінде әлі код жоқ. def жолының астына оның не істейтінін жазыңыз (4 бос орын шегініспен).',
+  pm_screen_intro: 'Мұнда ойыныңыздың бүкіл коды. Команданың 7 орны түспен белгіленген: кім не жазып жатқаны көрінеді. Жасыл — әдіс тесттен өтті, сары — қазір жазылып жатыр, қызыл — әлі жазылмаған.',
+  pm_screen_bug: '✗ әлі жазылмаған',
+});
+Object.assign(I18N.en, {
+  pm_team_intro: 'Now the team assembles the game in Python. Everyone has their own place in the team\'s game file: only the first line of your method (def) is there. Write all the code of the method yourself in Python, following your block solution. The game is assembled when all 7 methods pass their tests. The first team to assemble its game gets +{n} points each.',
+  pm_py_intro: 'This is your place in the team\'s game file. Only the first def line is ready — write all the code of the method yourself, turning your blocks (on the right) into Python. Pasting does not work here: type it. Tab = indent. Then press "Check the method".',
+  pm_py_reset_q: 'Erase everything you typed and keep only the def line?',
+  pm_py_no_paste: 'Type the code yourself here — pasting does not work.',
+  pm_py_err_empty: 'Method {m} has no code yet. Under the def line, write what it must do (indented by 4 spaces).',
+  pm_screen_intro: 'This is the whole code of your game. The team\'s 7 places are coloured, so you can see who is writing what. Green: the method passed its tests. Yellow: someone is writing it. Red: not written yet.',
+  pm_screen_bug: '✗ not written yet',
+});
 for (const k of Object.keys(I18N.en)) if (/^(pm|pmx|pmb|pmt)_|^title_problem$|^hk_mode_problem|^err_(problem|swap|too_fast)/.test(k) && !I18N.tr[k]) I18N.tr[k] = I18N.en[k];
 
 const PM_TOPICS = ['class', 'enc', 'inherit', 'poly', 'static', 'loop'];

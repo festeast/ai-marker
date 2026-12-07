@@ -564,9 +564,12 @@
         const sol = data.solutions[tk.id] || {};
         let code = sol.pyDraft || sol.pyCode || '';
         try { const d = localStorage.getItem(storeKey + ':py:' + tk.id); if (d) code = d; } catch {}
-        return code.trim() ? code : ProblemKit.buggyMethod(g, tk.key);
+        return code.trim() ? code : ProblemKit.emptyMethod(tk.key);
       };
       const area = ProblemKit.codeEditor(el('textarea', { class: 'code-input pm-py-file', rows: 14 }));
+      // Код своего метода ученик печатает сам: вставка здесь запрещена.
+      area.addEventListener('paste', (e) => { e.preventDefault(); showToast(t('pm_py_no_paste')); });
+      area.addEventListener('drop', (e) => e.preventDefault());
       const sig = el('div', { class: 'pm-py-where' });
       const saveState = el('span', { class: 'muted small' });
       const pyStatus = (tk) => {
@@ -660,7 +663,7 @@
         el('div', { class: 'row' }, el('label', { class: 'row', style: 'margin:0' }, el('span', {}, t('pm_py_pick')), pick), checkBtn,
           el('button', { type: 'button', class: 'secondary small', onclick: async () => {
             const tk = current(); if (!tk || !(await ask(t('pm_py_reset_q')))) return;
-            area.value = ProblemKit.buggyMethod(g, tk.key); area.dispatchEvent(new Event('input'));
+            area.value = ProblemKit.emptyMethod(tk.key); area.dispatchEvent(new Event('input'));
           } }, '↺ ' + t('pm_py_reset')), status),
         el('div', { class: 'pm-py-grid' }, el('div', {}, sig, area), side),
         results);
@@ -684,7 +687,7 @@
         const p = PG.problems[part.key];
         const d = drafts[part.key], ok = passed[part.key];
         const live = meKey === part.key ? pyLive.code : null;
-        const code = live != null ? live : d ? d.code : ok ? ok.code : part.text;
+        const code = live != null ? live : d ? d.code : ok ? ok.code : ProblemKit.emptyMethod(part.key, true);
         const owners = room ? room.members.filter((m) => m.key === part.key).map((m) => m.name) : [];
         const who = live != null ? (data.name || '') : d ? d.by : owners.join(', ');
         const state = ok ? 'ok' : (live != null || d) ? 'edit' : 'bug';

@@ -159,6 +159,11 @@ const ProblemKit = (() => {
     const part = parts(game).find((x) => x.key === key);
     return part ? part.text : '';
   }
+  // Пустое место для метода: только первая строка def — весь код ученик пишет сам.
+  function emptyMethod(key, withPass) {
+    const p = PROBLEM_GAMES.problems[key];
+    return `def ${p.method}(${['self'].concat(p.params || []).join(', ')}):\n    ${withPass ? 'pass  # TODO\n' : ''}`;
+  }
   // Проверить, что ученик не сломал заголовок метода: первая строка — def method(...):
   function checkHeader(code, p) {
     const first = String(code || '').replace(/^\s*\n/, '').split('\n')[0] || '';
@@ -247,5 +252,5 @@ const ProblemKit = (() => {
     return box;
   }
 
-  return { gameCode, check, resultsView, explain, fixCode, skeleton, extractMethod, fileFixes, codeEditor, parts, buggyMethod, checkHeader };
+  return { gameCode, check, resultsView, explain, fixCode, skeleton, extractMethod, fileFixes, codeEditor, parts, buggyMethod, checkHeader, emptyMethod };
 })();

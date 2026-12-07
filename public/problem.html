@@ -339,6 +339,12 @@
         else if (cur && (m = line.match(/^    def (\w+)\(/)) && m[1] !== '__init__') cur.methods.push(m[1]);
         else if (cur && (m = line.match(/^#@(\w+)/)) && PG.problems[m[1]]) cur.methods.push(PG.problems[m[1]].method);
       }
+      // Метод-проблема, которого в классе ещё нет (наследник должен переопределить его), тоже в списке.
+      for (const key of g.problems) {
+        const p = PG.problems[key];
+        const c = classes.find((x) => x.name === p.cls);
+        if (c && !c.methods.includes(p.method)) c.methods.push(p.method);
+      }
       return classes.filter((c) => c.methods.length);
     }
 

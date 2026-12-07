@@ -129,7 +129,13 @@ const ProblemKit = (() => {
         if (new RegExp('^    def\\s+' + p.method + '\\s*\\(').test(lines[i])) break;
         i++;
       }
-      if (i >= lines.length || indentOf(lines[i]) === 0) continue;
+      if (i >= lines.length || indentOf(lines[i]) === 0) {
+        // Метода в классе нет (наследник ещё не переопределил его) — место в конце класса, пустой метод.
+        let end = i;
+        while (end > start + 1 && !lines[end - 1].trim()) end--;
+        spots.push({ key, from: end, to: end, stub: `def ${p.method}(${['self'].concat(p.params || []).join(', ')}):\n    pass  # TODO\n` });
+        continue;
+      }
       let stop = i + 1;
       while (stop < lines.length && (blank(lines[stop]) || indentOf(lines[stop]) > 4)) stop++;
       while (stop > i + 1 && !lines[stop - 1].trim()) stop--;
@@ -141,7 +147,7 @@ const ProblemKit = (() => {
     for (const sp of spots) {
       const plain = lines.slice(at, sp.from).join('\n').replace(/^\n+|\n+$/g, '');
       if (plain) out.push({ text: plain });
-      out.push({ key: sp.key, text: lines.slice(sp.from, sp.to).map((l) => l.slice(4)).join('\n') + '\n' });
+      out.push({ key: sp.key, text: sp.stub || lines.slice(sp.from, sp.to).map((l) => l.slice(4)).join('\n') + '\n' });
       at = sp.to;
     }
     const tail = lines.slice(at).join('\n').replace(/^\n+|\n+$/g, '');

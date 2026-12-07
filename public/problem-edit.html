@@ -362,7 +362,7 @@
           if (!part.key) return el('pre', { class: 'pm-tf-code' }, part.text);
           const p = PG.problems[part.key];
           const d = drafts[part.key], ok = passed[part.key];
-          const code = d ? d.code : ok ? ok.code : part.text;
+          const code = d ? d.code : ok ? ok.code : ProblemKit.emptyMethod(part.key, true);
           const who = d ? d.by : members.filter((x) => keyOf(x.taskId) === part.key).map((x) => x.name).join(', ');
           const state = ok ? 'ok' : d ? 'edit' : 'bug';
           return el('div', { class: 'pm-tf-spot ' + state },

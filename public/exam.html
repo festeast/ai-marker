@@ -398,7 +398,7 @@
     function renderQuestions(data) {
       const box = document.getElementById('questions');
       box.replaceChildren(...data.questions.map((q, i) => {
-        const parts = [el('h2', {}, `${i + 1}. `, q.text)];
+        const parts = [el('h2', { class: 'q-text' }, `${i + 1}. `, q.text)];
         const kind = q.kind || (data.exam.type === 'text' ? 'text' : 'choice');
         if (kind === 'order') renderOrder(q, parts);
         else if (kind === 'code') renderCode(q, parts);

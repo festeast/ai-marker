@@ -182,7 +182,7 @@
           const a = p.answers[q.id] || {};
           const kind = q.kind || (data.exam.type === 'quiz' ? 'choice' : 'text');
           const parts = [el('div', { class: 'row spread' },
-            el('b', {}, `${i + 1}. ${q.text}`),
+            el('b', { class: 'q-text' }, `${i + 1}. ${q.text}`),
             el('span', { class: 'muted' }, `${fmtScore(a.score)} / ${q.points}`))];
           if (kind === 'order') {
             const ok = a.value === q.options.map((_, k) => k).join(',');

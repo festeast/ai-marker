@@ -3,8 +3,8 @@
 // ExamTools.mount(tools, { sheet, storeKey, requests, ask, refresh }) — вызывается из exam.html.
 // Нужны app.js (el, t), calc-engine.js, а для отдельных инструментов — code-runner.js и periodic-data.js.
 const ExamTools = (() => {
-  const ORDER = ['calculator', 'graph', 'code', 'periodic', 'sheet'];
-  const ICONS = { calculator: '🧮', graph: '📈', code: '💻', periodic: '⚛', sheet: '📄' };
+  const ORDER = ['calculator', 'gc', 'graph', 'code', 'periodic', 'sheet'];
+  const ICONS = { calculator: '🧮', gc: '📟', graph: '📈', code: '💻', periodic: '⚛', sheet: '📄' };
   let panel, body, titleEl, dock, current = null;
   const built = {};
   let opts = {};

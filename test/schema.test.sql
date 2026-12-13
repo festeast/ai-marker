@@ -394,6 +394,8 @@ select pg_temp.check(get_exam(:chem2)->>'className' is not distinct from get_exa
 select (copy_exam(:mix_id, 'Смешанный 2')->>'id')::bigint as mix2 \gset
 select pg_temp.check(get_exam(:mix2)->'tools' = '["calculator", "periodic", "sheet"]'::jsonb and get_exam(:mix2)->>'toolsSheet' = 'pV = nRT', 'инструменты скопированы');
 select pg_temp.check(set_exam_tools(:mix2, array['code'], 'не видно')->'tools' = '["code"]'::jsonb, 'инструменты меняются');
+select pg_temp.check(set_exam_tools(:mix2, array['gc', 'graph'])->'tools' = '["gc", "graph"]'::jsonb, 'графический калькулятор с кнопками (gc) разрешён');
+select set_exam_tools(:mix2, array['code'], 'не видно');
 set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
 select pg_temp.expect_error(format($$ select copy_exam(%s, 'Чужой') $$, :code_id), 'not_found');
 

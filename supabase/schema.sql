@@ -22,7 +22,8 @@ alter table public.exams drop constraint if exists exams_type_check;
 alter table public.exams add constraint exams_type_check check (type in ('quiz', 'text', 'mixed'));
 alter table public.exams add column if not exists shuffle boolean not null default false;
 -- Добавлено позже: разрешённые на экзамене инструменты (открываются панелями прямо на странице ученика).
---   calculator — научный калькулятор; graph — графический калькулятор; code — свободный запуск Python / Java;
+--   calculator — научный калькулятор; gc — графический калькулятор с клавиатурой (как школьный);
+--   graph — простой графический калькулятор; code — свободный запуск Python / Java;
 --   periodic — таблица Менделеева; sheet — справочный лист учителя (его текст в tools_sheet).
 alter table public.exams add column if not exists tools text[] not null default '{}';
 alter table public.exams add column if not exists tools_sheet text;
@@ -501,7 +502,7 @@ language plpgsql security definer set search_path = public as $$
 declare e exams := _own_exam(p_exam_id);
 begin
   if exists (select from unnest(coalesce(p_tools, '{}')) x
-             where x is null or x not in ('calculator', 'graph', 'code', 'periodic', 'sheet')) then
+             where x is null or x not in ('calculator', 'gc', 'graph', 'code', 'periodic', 'sheet')) then
     raise exception 'invalid_tool';
   end if;
   update exams set
@@ -1505,7 +1506,7 @@ create index if not exists tool_requests_exam on public.tool_requests(exam_id);
 alter table public.tool_requests enable row level security;
 
 create or replace function public._valid_tool(p_tool text) returns boolean
-language sql immutable as $$ select p_tool in ('calculator', 'graph', 'code', 'periodic', 'sheet') $$;
+language sql immutable as $$ select p_tool in ('calculator', 'gc', 'graph', 'code', 'periodic', 'sheet') $$;
 
 -- Инструменты ученика: общие для экзамена и выданные лично ему.
 create or replace function public._student_tools(e public.exams, p public.participants) returns text[]

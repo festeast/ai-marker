@@ -11,10 +11,81 @@
 </head>
 <body>
   <main class="wrap">
-    <div class="card">
-      <h1 id="name" style="margin:0"></h1>
-      <p class="muted" id="who" style="margin:4px 0 0"></p>
+    <div class="card profile-card">
+      <div class="profile-top">
+        <div class="avatar big" id="avatar"></div>
+        <div class="profile-info">
+          <h1 id="name"></h1>
+          <p class="muted" id="sub" hidden></p>
+          <p class="profile-bio" id="bio" hidden></p>
+          <div class="profile-counters" id="counters"></div>
+          <p class="muted small" id="who"></p>
+        </div>
+        <button type="button" class="secondary small" id="edit-btn" data-i18n="profile_edit"></button>
+      </div>
+      <form id="profile-form" class="profile-form" hidden>
+        <div class="profile-photo">
+          <div class="avatar big" id="avatar-edit"></div>
+          <div>
+            <label class="btn secondary small file-btn"><input type="file" id="photo" accept="image/*" hidden><span data-i18n="profile_photo_pick"></span></label>
+            <button type="button" class="secondary small" id="photo-remove" data-i18n="profile_photo_remove"></button>
+            <p class="muted small" data-i18n="profile_photo_hint"></p>
+          </div>
+        </div>
+        <label for="p-name" data-i18n="profile_name"></label>
+        <input type="text" id="p-name" maxlength="80">
+        <div class="two-col">
+          <div><label for="p-school" data-i18n="profile_school"></label><input type="text" id="p-school" maxlength="120"></div>
+          <div><label for="p-subject" data-i18n="profile_subject"></label><input type="text" id="p-subject" maxlength="80"></div>
+        </div>
+        <label for="p-bio" data-i18n="profile_bio"></label>
+        <textarea id="p-bio" maxlength="600" rows="3" style="min-height:80px" data-i18n-placeholder="profile_bio_placeholder"></textarea>
+        <p class="muted small" data-i18n="profile_public_hint"></p>
+        <div class="row">
+          <button type="submit" id="p-save" data-i18n="save"></button>
+          <button type="button" class="secondary" id="p-cancel" data-i18n="cancel"></button>
+          <span id="p-msg"></span>
+        </div>
+      </form>
     </div>
+
+    <div class="tabs" role="tablist">
+      <button type="button" class="tab" role="tab" data-tab="overview" data-i18n="tab_overview"></button>
+      <button type="button" class="tab" role="tab" data-tab="community" data-i18n="tab_community"></button>
+      <button type="button" class="tab" role="tab" data-tab="mine" data-i18n="tab_my_shared"></button>
+    </div>
+
+    <section id="tab-community" hidden>
+      <div class="card author-box" id="author-box" hidden></div>
+      <div class="row list-head">
+        <input type="search" id="feed-search" data-i18n-placeholder="community_search" style="flex:1;min-width:200px;max-width:420px">
+        <select id="feed-sort">
+          <option value="new" data-i18n="sort_new"></option>
+          <option value="popular" data-i18n="sort_popular"></option>
+        </select>
+      </div>
+      <p class="muted small" data-i18n="community_hint"></p>
+      <div class="feed" id="feed"></div>
+    </section>
+
+    <section id="tab-mine" hidden>
+      <div class="card">
+        <h2 data-i18n="share_title"></h2>
+        <p class="muted" data-i18n="share_hint"></p>
+        <div class="row">
+          <select id="share-exam" style="flex:1;min-width:200px"></select>
+        </div>
+        <label for="share-note" data-i18n="share_note"></label>
+        <input type="text" id="share-note" maxlength="300" data-i18n-placeholder="share_note_placeholder">
+        <div class="row" style="margin-top:12px">
+          <button type="button" id="share-btn" data-i18n="share_btn"></button>
+          <span id="share-msg"></span>
+        </div>
+      </div>
+      <div class="feed" id="mine-feed"></div>
+    </section>
+
+    <section id="tab-overview">
     <div class="stats" id="stats"></div>
     <div class="card" id="ai-card">
       <h2 data-i18n="ai_key_title"></h2>
@@ -39,8 +110,13 @@
       <h2 data-i18n="exam_history"></h2>
       <div id="exams"></div>
     </div>
+    </section>
     <div class="error" id="err"></div>
   </main>
+  <dialog id="preview" class="wide-dialog">
+    <div class="row spread"><h2 id="pv-title" style="margin:0"></h2><button type="button" class="secondary small" id="pv-close" data-i18n="close"></button></div>
+    <div id="pv-body"></div>
+  </dialog>
   <script>
     const stat = (num, label, cls) => el('div', { class: 'stat' }, el('div', { class: 'num ' + (cls || '') }, String(num)), el('div', { class: 'muted' }, label));
     const pctCell = (p) => el('td', { class: pctClass(p) }, fmtPct(p), p !== null && p !== undefined ? el('span', { class: 'muted' }, ` «${gradeFor(p)}»`) : null);
@@ -117,11 +193,246 @@
       aiKeyAction(() => rpc('remove_ai_key'), 'ai_key_removed');
     });
 
+
+    // ---------- Профиль: фото, имя, школа, предмет, о себе ----------
+    let me, profile = {}, newAvatar;
+    // Кружок с фото или с первыми буквами имени (цвет зависит от имени).
+    function avatarEl(card, cls = '') {
+      const box = el('div', { class: 'avatar ' + cls, 'aria-hidden': 'true' });
+      fillAvatar(box, card);
+      return box;
+    }
+    function fillAvatar(box, card) {
+      const name = (card && card.name) || '?';
+      if (card && card.avatar) { box.replaceChildren(el('img', { src: card.avatar, alt: '' })); box.style.background = ''; return; }
+      const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+      let h = 0; for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) % 360;
+      box.style.background = `hsl(${h} 55% 52%)`;
+      box.replaceChildren(initials || '?');
+    }
+    function counters(p) {
+      return [el('span', {}, el('b', {}, String(p.shared || 0)), ' ', t('profile_shared')),
+        el('span', {}, '♥ ', el('b', {}, String(p.likes || 0))),
+        el('span', {}, '⧉ ', el('b', {}, String(p.copies || 0)), ' ', t('profile_copies'))];
+    }
+    function renderProfile() {
+      fillAvatar(document.getElementById('avatar'), profile);
+      document.getElementById('name').textContent = profile.name || me.email;
+      const sub = [profile.subject, profile.school].filter(Boolean).join(' · ');
+      const subEl = document.getElementById('sub'); subEl.hidden = !sub; subEl.textContent = sub;
+      const bio = document.getElementById('bio'); bio.hidden = !profile.bio; bio.textContent = profile.bio || '';
+      document.getElementById('counters').replaceChildren(...counters(profile));
+      document.getElementById('who').textContent = `${me.email} · ${t('member_since')} ${new Date(me.created_at).toLocaleDateString(LOCALE)}`;
+    }
+    async function loadProfile() {
+      try { profile = await rpc('my_profile'); } catch (err) { profile = { name: (me.user_metadata && me.user_metadata.name) || me.email }; showPageError(err); }
+      renderProfile();
+    }
+    function editProfile(open) {
+      document.getElementById('profile-form').hidden = !open;
+      document.getElementById('edit-btn').hidden = open;
+      if (!open) return;
+      newAvatar = profile.avatar || '';
+      document.getElementById('p-name').value = profile.name || '';
+      document.getElementById('p-school').value = profile.school || '';
+      document.getElementById('p-subject').value = profile.subject || '';
+      document.getElementById('p-bio').value = profile.bio || '';
+      document.getElementById('p-msg').textContent = '';
+      fillAvatar(document.getElementById('avatar-edit'), { name: profile.name, avatar: newAvatar });
+    }
+    document.getElementById('edit-btn').addEventListener('click', () => editProfile(true));
+    document.getElementById('p-cancel').addEventListener('click', () => editProfile(false));
+    // Фото уменьшаем в браузере до квадрата 256×256 (JPEG), в базе хранится только эта маленькая картинка.
+    function shrinkPhoto(file) {
+      return new Promise((resolve, reject) => {
+        const url = URL.createObjectURL(file);
+        const img = new Image();
+        img.onload = () => {
+          const size = 256, c = document.createElement('canvas');
+          c.width = c.height = size;
+          const side = Math.min(img.width, img.height);
+          c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, size, size);
+          URL.revokeObjectURL(url);
+          let q = 0.85, data = c.toDataURL('image/jpeg', q);
+          while (data.length > 140000 && q > 0.4) { q -= 0.15; data = c.toDataURL('image/jpeg', q); }
+          resolve(data);
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(appError('bad_avatar')); };
+        img.src = url;
+      });
+    }
+    document.getElementById('photo').addEventListener('change', async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      const msg = document.getElementById('p-msg');
+      try { newAvatar = await shrinkPhoto(f); msg.textContent = ''; } catch (err) { msg.className = 'error'; msg.textContent = err.message; }
+      fillAvatar(document.getElementById('avatar-edit'), { name: document.getElementById('p-name').value || profile.name, avatar: newAvatar });
+      e.target.value = '';
+    });
+    document.getElementById('photo-remove').addEventListener('click', () => {
+      newAvatar = '';
+      fillAvatar(document.getElementById('avatar-edit'), { name: document.getElementById('p-name').value || profile.name });
+    });
+    document.getElementById('profile-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const msg = document.getElementById('p-msg'), btn = document.getElementById('p-save');
+      btn.disabled = true; msg.className = 'muted'; msg.textContent = t('conn_saving');
+      try {
+        profile = await rpc('save_profile', {
+          p_name: document.getElementById('p-name').value, p_bio: document.getElementById('p-bio').value,
+          p_school: document.getElementById('p-school').value, p_subject: document.getElementById('p-subject').value,
+          p_avatar: newAvatar || null,
+        });
+        renderProfile();
+        editProfile(false);
+      } catch (err) { msg.className = 'error'; msg.textContent = err.message; }
+      finally { btn.disabled = false; }
+    });
+
+    // ---------- Вкладки ----------
+    const loaded = {};
+    function openTab(name) {
+      if (!['overview', 'community', 'mine'].includes(name)) name = 'overview';
+      for (const b of document.querySelectorAll('.tabs .tab')) b.classList.toggle('active', b.dataset.tab === name);
+      for (const k of ['overview', 'community', 'mine']) document.getElementById('tab-' + k).hidden = k !== name;
+      history.replaceState(null, '', name === 'overview' ? location.pathname : '#' + name);
+      if (name === 'community' && !loaded.community) { loaded.community = true; loadFeed(); }
+      if (name === 'mine' && !loaded.mine) { loaded.mine = true; loadMine(); }
+    }
+    document.querySelectorAll('.tabs .tab').forEach((b) => b.addEventListener('click', () => openTab(b.dataset.tab)));
+
+    // ---------- «Сообщество»: экзамены других учителей ----------
+    let author = null;   // страница одного учителя
+    const KIND_ICONS = { choice: '🔘', truefalse: '✔️', order: '↕️', text: '✍️', code: '💻', formula: '🧪', table: '📋' };
+    function postCard(x, opts = {}) {
+      const likeBtn = el('button', { type: 'button', class: 'like-btn' + (x.liked ? ' on' : ''), 'aria-pressed': String(!!x.liked), title: t('like'),
+        disabled: x.mine, onclick: async () => {
+          try {
+            const r = await rpc('toggle_exam_like', { p_exam_id: x.id });
+            x.liked = r.liked; x.likes = r.likes;
+            likeBtn.classList.toggle('on', r.liked); likeBtn.setAttribute('aria-pressed', String(r.liked));
+            likeBtn.lastChild.textContent = ' ' + r.likes;
+          } catch (err) { showPageError(err); }
+        } }, el('span', { 'aria-hidden': 'true' }, '♥'), ' ' + (x.likes || 0));
+      const a = x.author || {};
+      return el('article', { class: 'post' },
+        el('div', { class: 'post-head' },
+          avatarEl(a, 'small'),
+          el('div', {},
+            el('button', { type: 'button', class: 'link-btn', onclick: () => showAuthor(a.id) }, a.name || '—'),
+            el('div', { class: 'muted small' }, [a.subject, a.school].filter(Boolean).join(' · ') || '\u00a0')),
+          el('span', { class: 'muted small post-date' }, new Date(x.sharedAt).toLocaleDateString(LOCALE))),
+        el('h3', {}, x.title),
+        el('div', { class: 'post-meta' },
+          el('span', { class: 'badge' }, t('type_' + x.type)),
+          el('span', { class: 'muted small' }, `${t('community_questions')}: ${x.questionCount} · ${t('community_points')}: ${x.points}`),
+          el('span', { class: 'kinds', title: (x.kinds || []).map((k) => t('kind_' + k)).join(', ') }, (x.kinds || []).map((k) => KIND_ICONS[k] || '').join(' '))),
+        x.note ? el('p', { class: 'post-note' }, x.note) : null,
+        el('div', { class: 'post-foot' },
+          likeBtn,
+          el('span', { class: 'muted small', title: t('profile_copies') }, '⧉ ' + (x.copies || 0)),
+          el('span', { class: 'row', style: 'margin-left:auto' },
+            el('button', { type: 'button', class: 'secondary small', onclick: () => preview(x) }, t('community_view')),
+            opts.mine
+              ? el('button', { type: 'button', class: 'danger small', onclick: () => unshare(x) }, t('share_remove'))
+              : el('button', { type: 'button', class: 'small', onclick: () => copyShared(x) }, t('community_copy')))));
+    }
+    let feedTimer;
+    async function loadFeed() {
+      const feed = document.getElementById('feed');
+      feed.replaceChildren(el('p', { class: 'muted' }, t('tool_loading')));
+      try {
+        const items = await rpc('community_exams', { p_query: document.getElementById('feed-search').value, p_sort: document.getElementById('feed-sort').value, p_author: author });
+        feed.replaceChildren(...(items.length ? items.map((x) => postCard(x)) : [el('div', { class: 'card' }, el('p', { class: 'muted' }, t('community_empty')))]));
+      } catch (err) { feed.replaceChildren(el('p', { class: 'error' }, err.message)); }
+    }
+    document.getElementById('feed-search').addEventListener('input', () => { clearTimeout(feedTimer); feedTimer = setTimeout(loadFeed, 300); });
+    document.getElementById('feed-sort').addEventListener('change', loadFeed);
+
+    async function showAuthor(id) {
+      author = id || null;
+      const box = document.getElementById('author-box');
+      openTab('community');
+      if (!author) { box.hidden = true; loadFeed(); return; }
+      try {
+        const p = await rpc('teacher_public_profile', { p_user: author });
+        box.replaceChildren(el('div', { class: 'profile-top' }, avatarEl(p, 'big'),
+          el('div', { class: 'profile-info' }, el('h2', {}, p.name),
+            [p.subject, p.school].filter(Boolean).length ? el('p', { class: 'muted' }, [p.subject, p.school].filter(Boolean).join(' · ')) : null,
+            p.bio ? el('p', { class: 'profile-bio' }, p.bio) : null,
+            el('div', { class: 'profile-counters' }, counters(p))),
+          el('button', { type: 'button', class: 'secondary small', onclick: () => showAuthor(null) }, t('community_all'))));
+        box.hidden = false;
+      } catch (err) { showPageError(err); }
+      loadFeed();
+      box.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    async function preview(x) {
+      const dlg = document.getElementById('preview');
+      document.getElementById('pv-title').textContent = x.title;
+      const body = document.getElementById('pv-body');
+      body.replaceChildren(el('p', { class: 'muted' }, t('tool_loading')));
+      dlg.showModal();
+      try {
+        const d = await rpc('shared_exam_preview', { p_exam_id: x.id });
+        body.replaceChildren(...[
+          el('p', { class: 'muted' }, `${(d.author || {}).name || ''} · ${t('type_' + d.type)} · ${t('community_questions')}: ${d.questionCount}`),
+          d.note ? el('p', { class: 'post-note' }, d.note) : null,
+          el('ol', { class: 'pv-questions' }, d.questions.map((q) => el('li', {},
+            el('div', { class: 'q-text' }, q.text), el('span', { class: 'kind-tag' }, `${KIND_ICONS[q.kind] || ''} ${t('kind_' + q.kind)} · ${q.points}`),
+            q.options ? el('ul', { class: 'muted' }, q.options.map((o) => el('li', {}, o))) : null))),
+          el('p', { class: 'muted small' }, t('community_preview_hint')),
+          x.mine ? null : el('button', { type: 'button', onclick: () => copyShared(x) }, t('community_copy'))].filter(Boolean));
+      } catch (err) { body.replaceChildren(el('p', { class: 'error' }, err.message)); }
+    }
+    document.getElementById('pv-close').addEventListener('click', () => document.getElementById('preview').close());
+
+    async function copyShared(x) {
+      try {
+        const exam = await rpc('copy_shared_exam', { p_exam_id: x.id, p_title: x.title });
+        location.href = 'edit.html?id=' + exam.id;
+      } catch (err) { showPageError(err); }
+    }
+
+    // ---------- Мои публикации ----------
+    let myExams = [];
+    async function loadMine() {
+      const feed = document.getElementById('mine-feed');
+      try {
+        const [items, exams] = await Promise.all([rpc('community_exams', { p_author: me.id, p_limit: 200 }), rpc('list_exams')]);
+        myExams = exams.filter((x) => !x.sharedAt);
+        const sel = document.getElementById('share-exam');
+        sel.replaceChildren(el('option', { value: '' }, t('share_pick')), ...myExams.map((x) => el('option', { value: x.id }, x.title)));
+        feed.replaceChildren(...(items.length ? items.map((x) => postCard(x, { mine: true })) : [el('div', { class: 'card' }, el('p', { class: 'muted' }, t('share_none')))]));
+      } catch (err) { feed.replaceChildren(el('p', { class: 'error' }, err.message)); }
+    }
+    document.getElementById('share-btn').addEventListener('click', async () => {
+      const id = document.getElementById('share-exam').value;
+      const msg = document.getElementById('share-msg');
+      if (!id) { msg.className = 'error'; msg.textContent = t('share_pick'); return; }
+      try {
+        await rpc('set_exam_shared', { p_exam_id: Number(id), p_shared: true, p_note: document.getElementById('share-note').value });
+        document.getElementById('share-note').value = '';
+        msg.className = 'ok'; msg.textContent = t('share_done');
+        loaded.community = false;
+        await Promise.all([loadMine(), loadProfile()]);
+      } catch (err) { msg.className = 'error'; msg.textContent = err.message; }
+    });
+    async function unshare(x) {
+      if (!confirm(t('share_remove_q'))) return;
+      try {
+        await rpc('set_exam_shared', { p_exam_id: x.id, p_shared: false });
+        loaded.community = false;
+        await Promise.all([loadMine(), loadProfile()]);
+      } catch (err) { showPageError(err); }
+    }
+
     requireLogin().then(async (user) => {
       rpc('ai_status').then(renderAi).catch((err) => { document.getElementById('ai-status').textContent = err.message; });
-      const name = (user.user_metadata && user.user_metadata.name) || user.email;
-      document.getElementById('name').textContent = name;
-      document.getElementById('who').textContent = `${user.email} · ${t('member_since')} ${new Date(user.created_at).toLocaleDateString(LOCALE)}`;
+      me = user;
+      loadProfile();
+      openTab((location.hash || '').slice(1) || 'overview');
       const st = await rpc('teacher_stats');
       const ex = st.exams;
       const withAvg = ex.filter((x) => x.avgPercent !== null && x.avgPercent !== undefined);

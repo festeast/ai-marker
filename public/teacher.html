@@ -72,24 +72,14 @@
     ];
     function renderCaps() {
       const type = document.querySelector('input[name=type]:checked').value;
-      document.getElementById('caps').replaceChildren(...CAPS.filter(([, , types]) => types.includes(type))
-        .map(([icon, key]) => el('li', {}, el('span', { class: 'cap-icon', 'aria-hidden': 'true' }, icon), el('span', {}, t(key)))));
+      document.getElementById('caps').replaceChildren(...capsItems(CAPS.filter(([, , types]) => types.includes(type))));
     }
     document.querySelectorAll('input[name=type]').forEach((r) => r.addEventListener('change', renderCaps));
-
-    function showCreate(open) {
-      document.getElementById('new-exam-card').hidden = !open;
-      document.getElementById('new-exam-btn').hidden = open;
-      document.getElementById('new-exam-btn').setAttribute('aria-expanded', String(open));
-      if (open) { renderCaps(); document.getElementById('title').focus(); }
-    }
-    document.getElementById('new-exam-btn').addEventListener('click', () => showCreate(true));
-    document.getElementById('new-exam-close').addEventListener('click', () => showCreate(false));
+    const showCreate = createPanel({ button: 'new-exam-btn', card: 'new-exam-card', close: 'new-exam-close',
+      onOpen: () => { renderCaps(); document.getElementById('title').focus(); } });
 
     // Группировка списка: по статусу (идут, черновики, завершённые) или по классу. Выбор запоминается.
-    const groupBy = document.getElementById('group-by');
-    try { groupBy.value = localStorage.getItem('exams_group') || 'status'; } catch {}
-    groupBy.addEventListener('change', () => { try { localStorage.setItem('exams_group', groupBy.value); } catch {} render(); });
+    const groupBy = groupSelect('group-by', 'exams_group', () => render());
 
     let exams = [];
     async function load() {
@@ -100,17 +90,7 @@
     }
 
     function groups() {
-      if (groupBy.value === 'class') {
-        const map = new Map();
-        for (const x of exams) {
-          const k = (x.className || '').trim();
-          if (!map.has(k)) map.set(k, []);
-          map.get(k).push(x);
-        }
-        return [...map.entries()]
-          .sort(([a], [b]) => (a === '') - (b === '') || a.localeCompare(b, LOCALE, { numeric: true }))
-          .map(([k, items]) => ({ key: 'class:' + k, title: k ? `${t('class_name')} ${k}` : t('group_no_class'), items }));
-      }
+      if (groupBy.value === 'class') return groupByField(exams, 'className', (k) => `${t('class_name')} ${k}`, t('group_no_class'));
       return ['published', 'draft', 'closed']
         .map((st) => ({ key: st, title: t('group_' + st), items: exams.filter((x) => x.status === st) }))
         .filter((g) => g.items.length);
@@ -121,7 +101,8 @@
       return el('tr', {},
         el('td', {}, el('b', {}, x.title), el('br'), el('span', { class: 'muted' }, t('type_' + x.type),
           !byClass && x.className ? ` · ${t('class_name')} ${x.className}` : '',
-          x.createdAt ? ' · ' + new Date(x.createdAt).toLocaleDateString(LOCALE) : '')),
+          x.createdAt ? ' · ' + new Date(x.createdAt).toLocaleDateString(LOCALE) : ''),
+          x.sharedAt ? el('a', { class: 'shared-tag', href: 'profile.html#mine', title: t('shared_tag_hint') }, '📢 ' + t('shared_tag')) : null),
         el('td', {}, el('span', { class: 'badge ' + x.status }, t('status_' + x.status))),
         el('td', {}, x.code ? el('code', {}, x.code) : '—'),
         el('td', { title: t('participants') }, el('span', { 'aria-hidden': 'true' }, '👥 '), String(x.participantCount)),
@@ -130,32 +111,24 @@
             ? [el('a', { href: 'edit.html?id=' + x.id }, t('open'))]
             : [el('a', { href: 'monitor.html?id=' + x.id }, t('monitor')), el('a', { href: 'results.html?id=' + x.id }, t('results'))]),
           el('button', { type: 'button', class: 'secondary small', title: t('copy_exam_hint'), onclick: () => copyExam(x) }, t('copy_exam')),
+          el('button', { type: 'button', class: 'secondary small', title: t(x.sharedAt ? 'share_remove' : 'share_btn_hint'), 'aria-label': t(x.sharedAt ? 'share_remove' : 'share_btn'),
+            onclick: () => toggleShare(x) }, x.sharedAt ? '🔕' : '📢'),
           el('button', { type: 'button', class: 'danger small', title: t('remove'), 'aria-label': t('remove'), onclick: () => deleteExam(x) }, '🗑'))));
     }
 
     function render() {
       const list = document.getElementById('list');
       if (!exams.length) { list.replaceChildren(el('div', { class: 'card' }, el('p', { class: 'muted' }, t('no_exams')))); return; }
-      list.replaceChildren(...groups().map((g) => {
-        const box = el('details', { class: 'card exam-group', 'data-group': g.key });
-        // Свёрнутые группы запоминаем (например, «Завершённые»).
-        let closed = [];
-        try { closed = JSON.parse(localStorage.getItem('exams_closed_groups') || '[]'); } catch {}
-        box.open = !closed.includes(g.key);
-        box.addEventListener('toggle', () => {
-          let now = [];
-          try { now = JSON.parse(localStorage.getItem('exams_closed_groups') || '[]'); } catch {}
-          now = now.filter((k) => k !== g.key);
-          if (!box.open) now.push(g.key);
-          try { localStorage.setItem('exams_closed_groups', JSON.stringify(now)); } catch {}
-        });
-        box.append(
-          el('summary', {}, el('h2', {}, g.title), el('span', { class: 'badge' }, String(g.items.length))),
-          el('div', { class: 'table-scroll' }, el('table', { class: 'exam-table' },
-            el('colgroup', {}, ['29%', '11%', '9%', '6%', '45%'].map((w) => el('col', { style: 'width:' + w }))),
-            el('tbody', {}, g.items.map(examRow)))));
-        return box;
-      }));
+      list.replaceChildren(...groupBoxes(groups(), (g) => groupTable(['26%', '10%', '9%', '6%', '49%'], g.items.map(examRow)), 'exams_closed_groups'));
+    }
+    // Поделиться экзаменом с другими учителями («Сообщество» в профиле) или снять с публикации.
+    async function toggleShare(x) {
+      if (x.sharedAt && !confirm(t('share_remove_q'))) return;
+      if (!x.sharedAt && !confirm(t('share_q'))) return;
+      try {
+        await rpc('set_exam_shared', { p_exam_id: x.id, p_shared: !x.sharedAt });
+        await load();
+      } catch (err) { document.getElementById('err').textContent = err.message; }
     }
     // Удаление экзамена со всеми ответами. Если ученики уже писали, просим ввести название.
     async function deleteExam(x) {

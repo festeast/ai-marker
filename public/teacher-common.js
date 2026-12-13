@@ -204,3 +204,69 @@ function renderToolsEditor(box, exam, { heading = true, onSave } = {}) {
     sheetBox,
     el('div', { style: 'margin-top:8px' }, msg)].filter(Boolean));
 }
+
+// ---------- Общие куски страниц-списков (Мои экзамены, Классная работа, Библиотека) ----------
+
+// Форма создания прячется за кнопкой «＋ …». Возвращает show(open).
+function createPanel({ button, card, close, onOpen }) {
+  const btn = document.getElementById(button), box = document.getElementById(card);
+  function show(open) {
+    box.hidden = !open;
+    btn.hidden = open;
+    btn.setAttribute('aria-expanded', String(open));
+    if (open && onOpen) onOpen();
+  }
+  btn.addEventListener('click', () => show(true));
+  if (close) document.getElementById(close).addEventListener('click', () => show(false));
+  return show;
+}
+
+// Список возможностей [[иконка, ключ i18n], …] → <li>.
+function capsItems(caps) {
+  return caps.map(([icon, key]) => el('li', {}, el('span', { class: 'cap-icon', 'aria-hidden': 'true' }, icon), el('span', {}, t(key))));
+}
+
+// Группы-карточки, которые сворачиваются; свёрнутые запоминаются в браузере под storeKey.
+// groups: [{ key, title, items }], body(group) → содержимое карточки.
+function groupBoxes(groups, body, storeKey) {
+  const read = () => { try { return JSON.parse(localStorage.getItem(storeKey) || '[]'); } catch { return []; } };
+  return groups.map((g) => {
+    const box = el('details', { class: 'card exam-group', 'data-group': g.key });
+    box.open = !read().includes(g.key);
+    box.addEventListener('toggle', () => {
+      const now = read().filter((k) => k !== g.key);
+      if (!box.open) now.push(g.key);
+      try { localStorage.setItem(storeKey, JSON.stringify(now)); } catch {}
+    });
+    box.append(el('summary', {}, el('h2', {}, g.title), el('span', { class: 'badge' }, String(g.items.length))), body(g));
+    return box;
+  });
+}
+
+// Группы по значению поля (класс, тема): по алфавиту, пустое значение в конце.
+function groupByField(items, field, titleFor, emptyTitle) {
+  const map = new Map();
+  for (const x of items) {
+    const k = (x[field] || '').trim();
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(x);
+  }
+  return [...map.entries()]
+    .sort(([a], [b]) => (a === '') - (b === '') || a.localeCompare(b, LOCALE, { numeric: true }))
+    .map(([k, items]) => ({ key: field + ':' + k, title: k ? titleFor(k) : emptyTitle, items }));
+}
+
+// Таблица строк с одинаковыми ширинами столбцов во всех группах.
+function groupTable(widths, rows) {
+  return el('div', { class: 'table-scroll' }, el('table', { class: 'exam-table' },
+    el('colgroup', {}, widths.map((w) => el('col', { style: 'width:' + w }))),
+    el('tbody', {}, rows)));
+}
+
+// Выбор группировки (<select>) с запоминанием.
+function groupSelect(id, storeKey, onChange) {
+  const sel = document.getElementById(id);
+  try { const v = localStorage.getItem(storeKey); if (v && [...sel.options].some((o) => o.value === v)) sel.value = v; } catch {}
+  sel.addEventListener('change', () => { try { localStorage.setItem(storeKey, sel.value); } catch {} onChange(); });
+  return sel;
+}

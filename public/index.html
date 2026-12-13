@@ -2,8 +2,37 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-  <title data-i18n="title_home">AI Marker — экзамены с проверкой ИИ</title>
-  <meta name="description" content="Создайте тест или письменный экзамен, раздайте код ученикам, следите за честностью и проверяйте ответы с помощью ИИ.">
+  <title data-i18n="title_home">AI Marker — проверка экзаменов с ИИ для учителей</title>
+  <meta name="description" data-i18n-content="meta_home_desc" content="AI Marker (aimarker.fyi) — бесплатный сайт для учителей: создайте тест или письменный экзамен, раздайте код ученикам, следите за честностью, а ответы проверит ИИ. Русский, казахский, английский.">
+  <link rel="canonical" href="https://aimarker.fyi/">
+  <link rel="alternate" hreflang="ru" href="https://aimarker.fyi/">
+  <link rel="alternate" hreflang="kk" href="https://aimarker.fyi/?lang=kk">
+  <link rel="alternate" hreflang="en" href="https://aimarker.fyi/?lang=en">
+  <link rel="alternate" hreflang="tr" href="https://aimarker.fyi/?lang=tr">
+  <link rel="alternate" hreflang="x-default" href="https://aimarker.fyi/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="AI Marker">
+  <meta property="og:url" content="https://aimarker.fyi/">
+  <meta property="og:title" content="AI Marker — проверка экзаменов с ИИ для учителей">
+  <meta property="og:description" content="Тесты и письменные экзамены по коду, контроль честности и проверка ответов с помощью ИИ. Бесплатно для учителей.">
+  <meta property="og:image" content="https://aimarker.fyi/og-image.png">
+  <meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+  <meta property="og:locale" content="ru_RU"><meta property="og:locale:alternate" content="kk_KZ"><meta property="og:locale:alternate" content="en_US">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "WebApplication",
+    "name": "AI Marker",
+    "alternateName": ["AIMarker", "АИ Маркер", "aimarker.fyi"],
+    "url": "https://aimarker.fyi/",
+    "applicationCategory": "EducationalApplication",
+    "operatingSystem": "Any (web browser)",
+    "inLanguage": ["ru", "kk", "en", "tr"],
+    "description": "Сайт для учителей: тесты и письменные экзамены по коду, контроль честности, проверка ответов с помощью ИИ, классная работа по программированию на Python и Java.",
+    "offers": { "@type": "Offer", "price": "0", "priceCurrency": "KZT" }
+  }
+  </script>
   <link rel="icon" href="favicon.svg" type="image/svg+xml"><link rel="icon" href="favicon-32.png" sizes="32x32"><link rel="apple-touch-icon" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
   <script src="config.js"></script>
@@ -11,44 +40,44 @@
 </head>
 <body>
   <header><div class="wrap">
-    <a class="brand" href="index.html" data-i18n="app_name"></a>
+    <a class="brand" href="index.html" data-i18n="app_name">AI Marker</a>
     <span class="row">
-      <a href="login.html" id="nav-login" data-i18n="login"></a>
-      <a class="btn small" href="teacher.html" id="nav-cabinet" data-i18n="my_cabinet" hidden></a>
+      <a href="login.html" id="nav-login" data-i18n="login">Войти</a>
+      <a class="btn small" href="teacher.html" id="nav-cabinet" data-i18n="my_cabinet" hidden>Мой кабинет</a>
     </span>
   </div></header>
 
   <section class="hero"><div class="wrap hero-grid">
     <div>
-      <h1 data-i18n="landing_title"></h1>
-      <p class="lead" data-i18n="landing_lead"></p>
+      <h1 data-i18n="landing_title">Экзамены с проверкой ИИ: быстро и честно</h1>
+      <p class="lead" data-i18n="landing_lead">Создайте тест или письменный экзамен за пару минут, раздайте ученикам код, следите за честностью в реальном времени, а письменные ответы проверьте с помощью ИИ.</p>
       <div class="row" id="teacher-cta">
-        <a class="btn" href="login.html#register" data-i18n="landing_start"></a>
-        <a class="btn secondary" href="login.html" data-i18n="login"></a>
+        <a class="btn" href="login.html#register" data-i18n="landing_start">Начать бесплатно</a>
+        <a class="btn secondary" href="login.html" data-i18n="login">Войти</a>
       </div>
       <div class="row" id="teacher-cta-in" hidden>
-        <a class="btn" href="teacher.html" data-i18n="my_cabinet"></a>
+        <a class="btn" href="teacher.html" data-i18n="my_cabinet">Мой кабинет</a>
       </div>
     </div>
     <div class="hero-side">
       <div class="card code-card">
-        <h2 data-i18n="landing_student"></h2>
-        <p class="muted" data-i18n="student_intro"></p>
+        <h2 data-i18n="landing_student">Я ученик</h2>
+        <p class="muted" data-i18n="student_intro">Студент? Введите код, который дал учитель.</p>
         <form id="code-form">
-          <label for="code" data-i18n="enter_code"></label>
+          <label for="code" data-i18n="enter_code">Код экзамена</label>
           <input type="text" id="code" autocomplete="off" style="text-transform:uppercase" placeholder="ABC123" required>
           <div class="error" id="err"></div>
-          <button type="submit" data-i18n="go"></button>
+          <button type="submit" data-i18n="go">Перейти</button>
         </form>
       </div>
       <div class="card code-card cw-card" id="classwork">
-        <h2 data-i18n="landing_classwork"></h2>
-        <p class="muted" data-i18n="landing_classwork_text"></p>
+        <h2 data-i18n="landing_classwork">Классная работа</h2>
+        <p class="muted" data-i18n="landing_classwork_text">Задачи по программированию на Python и Java и игры с классами (ООП). Ученики пишут код и проверяют его прямо в браузере.</p>
         <form id="cw-form">
-          <label for="cw-code" data-i18n="cw_enter_code"></label>
+          <label for="cw-code" data-i18n="cw_enter_code">Код классной работы</label>
           <input type="text" id="cw-code" autocomplete="off" style="text-transform:uppercase" placeholder="ABC123" required>
           <div class="error" id="cw-err"></div>
-          <button type="submit" data-i18n="go"></button>
+          <button type="submit" data-i18n="go">Перейти</button>
         </form>
       </div>
     </div>
@@ -56,21 +85,26 @@
 
   <main class="wrap">
     <div class="features">
-      <div class="card feature"><div class="feature-icon"></div><h3 data-i18n="f1_title"></h3><p class="muted" data-i18n="f1_text"></p></div>
-      <div class="card feature"><div class="feature-icon"></div><h3 data-i18n="f2_title"></h3><p class="muted" data-i18n="f2_text"></p></div>
-      <div class="card feature"><div class="feature-icon"></div><h3 data-i18n="f3_title"></h3><p class="muted" data-i18n="f3_text"></p></div>
-      <div class="card feature"><div class="feature-icon"></div><h3 data-i18n="f4_title"></h3><p class="muted" data-i18n="f4_text"></p></div>
+      <div class="card feature"><div class="feature-icon"></div><h3 data-i18n="f1_title">Тесты и письменные вопросы</h3><p class="muted" data-i18n="f1_text">Быстрый тест с вариантами или открытые вопросы с эталонным ответом и баллами.</p></div>
+      <div class="card feature"><div class="feature-icon"></div><h3 data-i18n="f2_title">Контроль честности</h3><p class="muted" data-i18n="f2_text">Видно, кто уходил со вкладки, на сколько, и кто вставлял большие куски текста.</p></div>
+      <div class="card feature"><div class="feature-icon"></div><h3 data-i18n="f3_title">Проверка ИИ</h3><p class="muted" data-i18n="f3_text">ИИ ставит баллы и пишет комментарий. Бесплатные модели или платная — точнее. Последнее слово за вами.</p></div>
+      <div class="card feature"><div class="feature-icon"></div><h3 data-i18n="f4_title">Анализ класса и библиотека</h3><p class="muted" data-i18n="f4_text">Средний результат, трудные вопросы, кому нужна помощь. Материалы по темам помогают ИИ проверять точнее.</p></div>
     </div>
 
     <div class="card">
-      <h2 data-i18n="how_title"></h2>
+      <h2 data-i18n="how_title">Как это работает</h2>
       <ol class="steps">
-        <li><b data-i18n="how1_title"></b><span class="muted" data-i18n="how1_text"></span></li>
-        <li><b data-i18n="how2_title"></b><span class="muted" data-i18n="how2_text"></span></li>
-        <li><b data-i18n="how3_title"></b><span class="muted" data-i18n="how3_text"></span></li>
+        <li><b data-i18n="how1_title">1. Создайте экзамен</b><span class="muted" data-i18n="how1_text">Добавьте вопросы, баллы и эталонные ответы, подтвердите — сайт выдаст код и ссылку.</span></li>
+        <li><b data-i18n="how2_title">2. Ученики отвечают</b><span class="muted" data-i18n="how2_text">Им не нужен аккаунт: только код и имя. Вы видите всё в мониторинге.</span></li>
+        <li><b data-i18n="how3_title">3. Проверьте и разберите</b><span class="muted" data-i18n="how3_text">Оценки ИИ можно исправить; анализ покажет, что повторить с классом.</span></li>
       </ol>
     </div>
-    <p class="muted center" data-i18n="landing_footer"></p>
+    <div class="card about">
+      <h2 data-i18n="about_title">Что такое AI Marker</h2>
+      <p data-i18n="about_text1">AI Marker (aimarker.fyi) — бесплатный онлайн-сервис для учителей школ, колледжей и вузов. Здесь можно создать онлайн-тест, СОР или СОЧ, письменный экзамен или задачи по программированию, раздать ученикам код и проверить работы с помощью искусственного интеллекта.</p>
+      <p data-i18n="about_text2">Ученикам не нужна регистрация: только код и имя. Сайт работает на русском, казахском, английском и турецком языках, на компьютере и телефоне.</p>
+    </div>
+    <p class="muted center" data-i18n="landing_footer">AI Marker — помощник учителя. Бесплатно для учителей.</p>
   </main>
   <script>
     // Один код — экзамен или классная работа: если не нашли одно, пробуем другое.

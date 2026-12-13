@@ -13,7 +13,8 @@ Object.assign(I18N.ru, {
   lang_switch: 'Язык интерфейса',
   sec_short: 'с',
   min_short: 'мин',
-  title_home: 'AI Marker — экзамены с проверкой ИИ',
+  title_home: 'AI Marker — проверка экзаменов с ИИ для учителей',
+  meta_home_desc: 'AI Marker (aimarker.fyi) — бесплатный сайт для учителей: создайте тест или письменный экзамен, раздайте код ученикам, следите за честностью, а ответы проверит ИИ. Русский, казахский, английский.',
   title_login: 'Вход — AI Marker',
   title_teacher: 'Мои экзамены — AI Marker',
   title_edit: 'Редактор — AI Marker',
@@ -516,6 +517,9 @@ Object.assign(I18N.ru, {
   how3_title: '3. Проверьте и разберите',
   how3_text: 'Оценки ИИ можно исправить; анализ покажет, что повторить с классом.',
   landing_footer: 'AI Marker — помощник учителя. Бесплатно для учителей.',
+  about_title: 'Что такое AI Marker',
+  about_text1: 'AI Marker (aimarker.fyi) — бесплатный онлайн-сервис для учителей школ, колледжей и вузов. Здесь можно создать онлайн-тест, СОР или СОЧ, письменный экзамен или задачи по программированию, раздать ученикам код и проверить работы с помощью искусственного интеллекта.',
+  about_text2: 'Ученикам не нужна регистрация: только код и имя. Сайт работает на русском, казахском, английском и турецком языках, на компьютере и телефоне.',
   // кабинет
   library: 'Библиотека',
   profile: 'Профиль',
@@ -1146,6 +1150,12 @@ Object.assign(I18N.ru, {
 
 let LANG = 'ru';
 try { LANG = localStorage.getItem('lang') || 'ru'; } catch {}
+// Язык из адреса (?lang=kk): так Google находит казахскую, английскую и турецкую версии главной.
+// Такую ссылку можно и отправить: язык запомнится.
+try {
+  const fromUrl = new URLSearchParams(location.search).get('lang');
+  if (fromUrl && fromUrl in I18N) { LANG = fromUrl; localStorage.setItem('lang', fromUrl); }
+} catch {}
 if (!I18N[LANG]) LANG = 'ru';
 
 // Формат дат и чисел для выбранного языка.
@@ -1153,7 +1163,9 @@ const LOCALE = { ru: 'ru-RU', kk: 'kk-KZ', en: 'en-GB', tr: 'tr-TR' }[LANG];
 
 function setLang(lang) {
   try { localStorage.setItem('lang', lang); } catch {}
-  location.reload();
+  const url = new URL(location.href);
+  if (url.searchParams.has('lang')) { url.searchParams.set('lang', lang); location.href = url.href; }
+  else location.reload();
 }
 
 function t(key) {

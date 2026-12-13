@@ -1,0 +1,5 @@
+# Поисковикам открыты главная и страница входа; страницы кабинета и экзаменов закрыты метатегом noindex.
+User-agent: *
+Allow: /
+
+Sitemap: https://aimarker.fyi/sitemap.xml

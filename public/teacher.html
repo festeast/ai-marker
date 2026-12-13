@@ -11,47 +11,151 @@
 </head>
 <body>
   <main class="wrap">
-    <div class="card">
-      <h2 data-i18n="new_exam"></h2>
-      <form id="new-exam">
-        <label for="title" data-i18n="exam_title"></label>
-        <input type="text" id="title" required>
-        <div class="type-choice">
-          <label><input type="radio" name="type" value="quiz" checked><b data-i18n="type_quiz"></b><br><span class="muted" data-i18n="type_quiz_hint"></span></label>
-          <label><input type="radio" name="type" value="text"><b data-i18n="type_text"></b><br><span class="muted" data-i18n="type_text_hint"></span></label>
-          <label><input type="radio" name="type" value="mixed"><b data-i18n="type_mixed"></b><br><span class="muted" data-i18n="type_mixed_hint"></span></label>
-        </div>
-        <label class="check"><input type="checkbox" id="shuffle"> <span data-i18n="shuffle_label"></span></label>
-        <p class="muted small" data-i18n="shuffle_hint"></p>
-        <div class="error" id="err"></div>
-        <button type="submit" data-i18n="create"></button>
-      </form>
+    <div class="page-head">
+      <h1 data-i18n="my_exams"></h1>
+      <button type="button" id="new-exam-btn" aria-expanded="false" aria-controls="new-exam-card" data-i18n="new_exam_btn"></button>
     </div>
-    <div class="card">
-      <h2 data-i18n="my_exams"></h2>
-      <div id="list"></div>
+    <div class="error" id="err"></div>
+
+    <!-- Создание экзамена: скрыто, пока учитель не нажмёт «Новый экзамен» (открыто сразу, если экзаменов нет). -->
+    <div class="card new-exam" id="new-exam-card" hidden>
+      <div class="row spread">
+        <h2 data-i18n="new_exam"></h2>
+        <button type="button" class="secondary small" id="new-exam-close" data-i18n="cancel"></button>
+      </div>
+      <div class="new-exam-grid">
+        <form id="new-exam">
+          <label for="title" data-i18n="exam_title"></label>
+          <input type="text" id="title" required>
+          <div class="type-choice type-choice-col">
+            <label><input type="radio" name="type" value="quiz" checked><b data-i18n="type_quiz"></b><br><span class="muted" data-i18n="type_quiz_hint"></span></label>
+            <label><input type="radio" name="type" value="text"><b data-i18n="type_text"></b><br><span class="muted" data-i18n="type_text_hint"></span></label>
+            <label><input type="radio" name="type" value="mixed"><b data-i18n="type_mixed"></b><br><span class="muted" data-i18n="type_mixed_hint"></span></label>
+          </div>
+          <label class="check"><input type="checkbox" id="shuffle"> <span data-i18n="shuffle_label"></span></label>
+          <p class="muted small" data-i18n="shuffle_hint"></p>
+          <div class="error" id="create-err"></div>
+          <button type="submit" data-i18n="create"></button>
+        </form>
+        <aside class="caps" aria-live="polite">
+          <h3 data-i18n="cap_title"></h3>
+          <ul id="caps"></ul>
+          <p class="muted small" data-i18n="cap_later"></p>
+        </aside>
+      </div>
     </div>
+
+    <div class="row spread list-head">
+      <label class="check inline"><span data-i18n="group_by"></span>
+        <select id="group-by">
+          <option value="status" data-i18n="group_by_status"></option>
+          <option value="class" data-i18n="group_by_class"></option>
+        </select>
+      </label>
+    </div>
+    <div id="list"></div>
   </main>
   <script>
+    // Возможности, которые доступны в экзамене выбранного типа (подсказка при создании).
+    const CAPS = [
+      ['🔘', 'cap_choice', ['quiz', 'mixed']],
+      ['✍️', 'cap_text', ['text', 'mixed']],
+      ['💻', 'cap_code', ['text', 'mixed']],
+      ['🧪', 'cap_formula', ['quiz', 'text', 'mixed']],
+      ['🤖', 'cap_ai_questions', ['quiz', 'text', 'mixed']],
+      ['🗂', 'cap_bank', ['quiz', 'text', 'mixed']],
+      ['🔒', 'cap_strict', ['quiz', 'text', 'mixed']],
+      ['🧮', 'cap_tools', ['quiz', 'text', 'mixed']],
+      ['👀', 'cap_monitor', ['quiz', 'text', 'mixed']],
+      ['📝', 'cap_feedback', ['text', 'mixed']],
+      ['📊', 'cap_results', ['quiz', 'text', 'mixed']],
+    ];
+    function renderCaps() {
+      const type = document.querySelector('input[name=type]:checked').value;
+      document.getElementById('caps').replaceChildren(...CAPS.filter(([, , types]) => types.includes(type))
+        .map(([icon, key]) => el('li', {}, el('span', { class: 'cap-icon', 'aria-hidden': 'true' }, icon), el('span', {}, t(key)))));
+    }
+    document.querySelectorAll('input[name=type]').forEach((r) => r.addEventListener('change', renderCaps));
+
+    function showCreate(open) {
+      document.getElementById('new-exam-card').hidden = !open;
+      document.getElementById('new-exam-btn').hidden = open;
+      document.getElementById('new-exam-btn').setAttribute('aria-expanded', String(open));
+      if (open) { renderCaps(); document.getElementById('title').focus(); }
+    }
+    document.getElementById('new-exam-btn').addEventListener('click', () => showCreate(true));
+    document.getElementById('new-exam-close').addEventListener('click', () => showCreate(false));
+
+    // Группировка списка: по статусу (идут, черновики, завершённые) или по классу. Выбор запоминается.
+    const groupBy = document.getElementById('group-by');
+    try { groupBy.value = localStorage.getItem('exams_group') || 'status'; } catch {}
+    groupBy.addEventListener('change', () => { try { localStorage.setItem('exams_group', groupBy.value); } catch {} render(); });
+
+    let exams = [];
     async function load() {
-      const exams = await rpc('list_exams');
-      const list = document.getElementById('list');
-      list.replaceChildren();
-      if (!exams.length) { list.append(el('p', { class: 'muted' }, t('no_exams'))); return; }
-      const rows = exams.map((x) => el('tr', {},
+      exams = await rpc('list_exams');
+      if (!exams.length) showCreate(true);
+      document.querySelector('.list-head').hidden = !exams.length;
+      render();
+    }
+
+    function groups() {
+      if (groupBy.value === 'class') {
+        const map = new Map();
+        for (const x of exams) {
+          const k = (x.className || '').trim();
+          if (!map.has(k)) map.set(k, []);
+          map.get(k).push(x);
+        }
+        return [...map.entries()]
+          .sort(([a], [b]) => (a === '') - (b === '') || a.localeCompare(b, LOCALE, { numeric: true }))
+          .map(([k, items]) => ({ key: 'class:' + k, title: k ? `${t('class_name')} ${k}` : t('group_no_class'), items }));
+      }
+      return ['published', 'draft', 'closed']
+        .map((st) => ({ key: st, title: t('group_' + st), items: exams.filter((x) => x.status === st) }))
+        .filter((g) => g.items.length);
+    }
+
+    function examRow(x) {
+      const byClass = groupBy.value === 'class';
+      return el('tr', {},
         el('td', {}, el('b', {}, x.title), el('br'), el('span', { class: 'muted' }, t('type_' + x.type),
-          x.className ? ` · ${t('class_name')} ${x.className}` : '')),
+          !byClass && x.className ? ` · ${t('class_name')} ${x.className}` : '',
+          x.createdAt ? ' · ' + new Date(x.createdAt).toLocaleDateString(LOCALE) : '')),
         el('td', {}, el('span', { class: 'badge ' + x.status }, t('status_' + x.status))),
         el('td', {}, x.code ? el('code', {}, x.code) : '—'),
-        el('td', {}, `${t('participants')}: ${x.participantCount}`),
+        el('td', { title: t('participants') }, el('span', { 'aria-hidden': 'true' }, '👥 '), String(x.participantCount)),
         el('td', {}, el('span', { class: 'row' },
           ...(x.status === 'draft'
             ? [el('a', { href: 'edit.html?id=' + x.id }, t('open'))]
             : [el('a', { href: 'monitor.html?id=' + x.id }, t('monitor')), el('a', { href: 'results.html?id=' + x.id }, t('results'))]),
           el('button', { type: 'button', class: 'secondary small', title: t('copy_exam_hint'), onclick: () => copyExam(x) }, t('copy_exam')),
-          el('button', { type: 'button', class: 'danger small', onclick: () => deleteExam(x) }, t('remove')))),
-      ));
-      list.append(el('div', { class: 'table-scroll' }, el('table', {}, el('tbody', {}, rows))));
+          el('button', { type: 'button', class: 'danger small', title: t('remove'), 'aria-label': t('remove'), onclick: () => deleteExam(x) }, '🗑'))));
+    }
+
+    function render() {
+      const list = document.getElementById('list');
+      if (!exams.length) { list.replaceChildren(el('div', { class: 'card' }, el('p', { class: 'muted' }, t('no_exams')))); return; }
+      list.replaceChildren(...groups().map((g) => {
+        const box = el('details', { class: 'card exam-group', 'data-group': g.key });
+        // Свёрнутые группы запоминаем (например, «Завершённые»).
+        let closed = [];
+        try { closed = JSON.parse(localStorage.getItem('exams_closed_groups') || '[]'); } catch {}
+        box.open = !closed.includes(g.key);
+        box.addEventListener('toggle', () => {
+          let now = [];
+          try { now = JSON.parse(localStorage.getItem('exams_closed_groups') || '[]'); } catch {}
+          now = now.filter((k) => k !== g.key);
+          if (!box.open) now.push(g.key);
+          try { localStorage.setItem('exams_closed_groups', JSON.stringify(now)); } catch {}
+        });
+        box.append(
+          el('summary', {}, el('h2', {}, g.title), el('span', { class: 'badge' }, String(g.items.length))),
+          el('div', { class: 'table-scroll' }, el('table', { class: 'exam-table' },
+            el('colgroup', {}, ['29%', '11%', '9%', '6%', '45%'].map((w) => el('col', { style: 'width:' + w }))),
+            el('tbody', {}, g.items.map(examRow)))));
+        return box;
+      }));
     }
     // Удаление экзамена со всеми ответами. Если ученики уже писали, просим ввести название.
     async function deleteExam(x) {
@@ -75,7 +179,7 @@
         location.href = 'edit.html?id=' + exam.id;
       } catch (err) { document.getElementById('err').textContent = err.message; }
     }
-        document.getElementById('new-exam').addEventListener('submit', async (e) => {
+    document.getElementById('new-exam').addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
         const exam = await rpc('create_exam', {
@@ -84,7 +188,7 @@
           p_shuffle: document.getElementById('shuffle').checked,
         });
         location.href = 'edit.html?id=' + exam.id;
-      } catch (err) { document.getElementById('err').textContent = err.message; }
+      } catch (err) { document.getElementById('create-err').textContent = err.message; }
     });
     requireLogin().then(load).catch((err) => { document.getElementById('err').textContent = err.message; });
   </script>

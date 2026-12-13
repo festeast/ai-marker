@@ -88,3 +88,11 @@ DATABASE_URL=postgres://postgres@localhost:5432/postgres test/run-sql-tests.sh
 ```
 
 Скрипт очищает базу, поэтому используйте пустую тестовую базу, не Supabase.
+
+## Поиск Google
+
+- Главная (`index.html`) и `login.html` открыты поисковикам; остальные страницы закрыты `<meta name="robots" content="noindex">` (кабинет, экзамены учеников). Новую служебную страницу тоже закрывайте этим тегом.
+- Адрес сайта для поисковиков — `https://aimarker.fyi/` (canonical, Open Graph, `robots.txt`, `sitemap.xml`). Сменится домен — поменяйте его в этих местах.
+- Версии на других языках: `?lang=kk`, `?lang=en`, `?lang=tr` (язык из адреса запоминается). Они указаны в `hreflang` и в `sitemap.xml`.
+- Тексты главной лежат прямо в HTML по-русски, чтобы поисковик видел их и без JavaScript. Поменяли текст в `i18n.js` — обновите и в `index.html`.
+- Сайт подключён к Google Search Console через TXT-запись в DNS (Cloudflare); там же отправлен `sitemap.xml`.

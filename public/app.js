@@ -110,6 +110,7 @@ function applyI18n(root = document) {
   root.querySelectorAll('[data-i18n]').forEach((node) => { node.textContent = t(node.dataset.i18n); });
   root.querySelectorAll('[data-i18n-placeholder]').forEach((node) => { node.placeholder = t(node.dataset.i18nPlaceholder); });
   root.querySelectorAll('[data-i18n-title]').forEach((node) => { node.title = t(node.dataset.i18nTitle); });
+  root.querySelectorAll('[data-i18n-content]').forEach((node) => { node.content = t(node.dataset.i18nContent); });
   if (root === document) { document.documentElement.lang = LANG; addLangSwitch(); }
 }
 

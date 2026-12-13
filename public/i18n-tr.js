@@ -287,6 +287,8 @@ Object.assign(I18N.tr, {
   cap_bank: 'Soru bankası ve varyantlar: her öğrenciye kendi soru seti',
   cap_strict: 'Sıkı mod: tam ekran, kopyalama yok, sayfadan çıkınca kilit',
   cap_tools: 'Araçlar: hesap makineleri, GC-1, periyodik tablo, başvuru sayfası',
+  try_tools_title: 'Araçlar',
+  try_tools_hint: 'Sınavda öğrencilere izin verebileceğiniz araçları burada deneyin. Burada hiçbir şey sınavlara kaydedilmez. Kapatmak: ✕, Esc veya pencerenin dışında herhangi bir yere tıklayın.',
   cap_monitor: 'Canlı izleme: sekmeden çıkışlar ve metin yapıştırma',
   cap_feedback: 'Her öğrenciye yapay zekâ geri bildirimi: neler iyi, neler tekrar edilmeli',
   cap_results: 'Sınıf analizi ve notları Excel\'e aktarma',

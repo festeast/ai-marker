@@ -287,6 +287,8 @@ Object.assign(I18N.en, {
   cap_bank: 'Question bank and variants: each student gets their own set',
   cap_strict: 'Strict mode: full screen, no copying, lock after leaving the page',
   cap_tools: 'Tools: calculators, GC-1, periodic table, reference sheet',
+  try_tools_title: 'Tools',
+  try_tools_hint: 'Try the tools you can allow students during an exam. Nothing here is saved to exams. Close: ✕, Esc or click anywhere outside the window.',
   cap_monitor: 'Live monitoring: tab leaves and text pastes',
   cap_feedback: 'AI feedback for each student: what went well and what to review',
   cap_results: 'Class analysis and grade export to Excel',

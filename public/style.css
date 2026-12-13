@@ -229,6 +229,13 @@ body.has-tools main.wrap { padding-bottom: 96px; }
   .tools-dock { left: 8px; right: 8px; transform: none; max-width: none; gap: 4px; }
   .tools-dock button { flex: 1 1 auto; padding: 6px 6px; font-size: 13px; }
 }
+/* «Мои экзамены» → блок «Инструменты» (учитель пробует инструменты экзамена) */
+.try-tools { margin-top: 16px; }
+.try-tools h2 { margin-top: 0; }
+.try-tools-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px; }
+.try-tool { display: flex; gap: 10px; align-items: flex-start; text-align: left; padding: 10px 12px; white-space: normal; }
+.try-tool .try-tool-icon { font-size: 22px; line-height: 1; }
+.try-tool.active { border-color: var(--accent); background: var(--accent-soft); }
 .tool-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
 .tool-head h2 { margin: 0; font-size: 17px; }
 .tool-sheet { white-space: pre-wrap; word-break: break-word; font-size: 15px; }

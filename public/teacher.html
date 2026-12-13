@@ -9,6 +9,7 @@
   <script src="config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.117.2/dist/umd/supabase.js"></script><script src="i18n.js"></script><script src="app.js"></script>
   <script src="teacher-common.js"></script>
+  <script src="code-runner.js"></script><script src="calc-engine.js"></script><script src="exam-tools.js"></script>
 </head>
 <body>
   <main class="wrap">
@@ -55,6 +56,13 @@
       </label>
     </div>
     <div id="list"></div>
+
+    <!-- Инструменты, которые можно разрешить на экзамене: учитель пробует их здесь (ничего не сохраняется). -->
+    <section class="card try-tools" aria-labelledby="try-tools-title">
+      <h2 id="try-tools-title" data-i18n="try_tools_title"></h2>
+      <p class="muted small" data-i18n="try_tools_hint"></p>
+      <div class="try-tools-grid" id="try-tools"></div>
+    </section>
   </main>
   <script>
     // Возможности, которые доступны в экзамене выбранного типа (подсказка при создании).
@@ -164,6 +172,17 @@
         location.href = 'edit.html?id=' + exam.id;
       } catch (err) { document.getElementById('create-err').textContent = err.message; }
     });
+    // Блок «Инструменты»: кнопка открывает ту же панель, что видит ученик на экзамене.
+    const TRY_TOOLS = [['calculator', '🧮'], ['gc', '📟'], ['graph', '📈'], ['code', '💻'], ['periodic', '⚛']];
+    document.getElementById('try-tools').replaceChildren(...TRY_TOOLS.map(([k, icon]) =>
+      el('button', { type: 'button', class: 'secondary try-tool', 'data-tool': k, 'aria-pressed': 'false', onclick: () => ExamTools.toggle(k) },
+        el('span', { class: 'try-tool-icon', 'aria-hidden': 'true' }, icon),
+        el('span', {}, el('b', {}, t('tool_' + k)), el('br'), el('span', { class: 'muted small' }, t('tool_' + k + '_hint'))))));
+    ExamTools.mount(TRY_TOOLS.map(([k]) => k), { storeKey: 'teacher-try', dock: false, triggers: '.try-tool',
+      onChange: (k) => document.querySelectorAll('.try-tool').forEach((b) => {
+        b.classList.toggle('active', b.dataset.tool === k); b.setAttribute('aria-pressed', String(b.dataset.tool === k));
+      }) });
+
     requireLogin().then(load).catch((err) => { document.getElementById('err').textContent = err.message; });
   </script>
 </body>

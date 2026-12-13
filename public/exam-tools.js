@@ -1,6 +1,8 @@
 // Разрешённые учителем инструменты на странице экзамена: открываются панелью поверх страницы,
 // ученик никуда не уходит; недостающий инструмент можно попросить у учителя.
 // ExamTools.mount(tools, { sheet, storeKey, requests, ask, refresh }) — вызывается из exam.html.
+// На странице «Мои экзамены» учитель пробует инструменты: mount(tools, { storeKey, dock: false, triggers })
+// и открывает их своими кнопками через ExamTools.toggle(k). Панель закрывается ✕, Esc или щелчком вне её.
 // Нужны app.js (el, t), calc-engine.js, code-runner.js. Файлы tool-gc.js, tool-graph.js, tool-periodic.js
 // (с periodic-data.js) подгружаются сами — см. SCRIPTS.
 const ExamTools = (() => {
@@ -36,7 +38,8 @@ const ExamTools = (() => {
 
   let tools = [], requests = [], sheetText = '', notice;
 
-  // options: { sheet, storeKey, requests, ask(tool) → Promise<state>, refresh() → Promise<state> }
+  // options: { sheet, storeKey, requests, ask(tool) → Promise<state>, refresh() → Promise<state>,
+  //   dock: false — без кнопок внизу, triggers — CSS-селектор своих кнопок (щелчок по ним не считается «вне панели») }
   // state — ответ attempt_tools: { tools, toolsSheet, requests: [{ tool, status }] }.
   function mount(list, options = {}) {
     opts = options;
@@ -49,13 +52,26 @@ const ExamTools = (() => {
     dock = el('nav', { class: 'tools-dock', 'aria-label': t('tools_title') });
     notice = el('div', { class: 'tool-notice', role: 'status' });
     notice.hidden = true;
-    document.body.append(panel, notice, dock);
-    document.body.classList.add('has-tools');
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && current) open(null); });
+    document.body.append(panel, notice);
+    if (opts.dock !== false) { document.body.append(dock); document.body.classList.add('has-tools'); }
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('pointerdown', onOutside, true);
     update({ tools: list, toolsSheet: options.sheet, requests: options.requests || [] }, true);
     // Учитель может выдать инструмент во время экзамена — проверяем время от времени.
     if (opts.refresh) setInterval(() => { if (panel) opts.refresh().then((st) => update(st)).catch(() => {}); }, 15000);
   }
+
+  function onKey(e) { if (e.key === 'Escape' && current) open(null); }
+  // Щелчок в любом месте страницы вне панели и кнопок инструментов закрывает панель (состояние инструмента сохраняется).
+  function onOutside(e) {
+    if (!current || !panel || panel.hidden) return;
+    const target = e.target;
+    if (!(target instanceof Node) || !target.isConnected) return;
+    if (panel.contains(target) || dock.contains(target)) return;
+    if (opts.triggers && target instanceof Element && target.closest(opts.triggers)) return;
+    open(null);
+  }
+  function toggle(k) { if (panel) open(current === k ? null : k); }
 
   function update(st, first) {
     if (!panel || !st) return;
@@ -86,6 +102,7 @@ const ExamTools = (() => {
   function open(k) {
     current = k;
     for (const b of dock.querySelectorAll('button')) b.classList.toggle('active', b.dataset.tool === k);
+    if (opts.onChange) opts.onChange(k);
     if (!k) { panel.hidden = true; return; }
     titleEl.textContent = t(k === 'ask' ? 'tool_ask_title' : 'tool_' + k);
     panel.classList.toggle('wide', k === 'periodic' || k === 'graph');
@@ -236,8 +253,12 @@ const ExamTools = (() => {
 
   const BUILD = { calculator, code, sheet, ask };
   function unmount() {
-    if (panel) { panel.remove(); dock.remove(); notice.remove(); document.body.classList.remove('has-tools'); panel = null; }
+    if (panel) {
+      panel.remove(); dock.remove(); notice.remove(); document.body.classList.remove('has-tools'); panel = null; current = null;
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('pointerdown', onOutside, true);
+    }
   }
 
-  return { mount, unmount, BUILD, store: () => store };
+  return { mount, unmount, toggle, BUILD, store: () => store };
 })();

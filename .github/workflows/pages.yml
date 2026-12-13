@@ -29,6 +29,13 @@ jobs:
       # Добавляем к ним версию коммита, чтобы после обновления сайта всё загрузилось заново.
       - name: Версия скриптов и стилей
         run: sed -i -E "s/(src|href)=\"([a-z0-9-]+\.(js|css))\"/\1=\"\2?v=${GITHUB_SHA::8}\"/g" public/*.html
+      # Сжимаем скрипты и стили (убираем пробелы и комментарии): страницы грузятся быстрее.
+      # В репозитории файлы остаются читаемыми, сжимается только опубликованная копия.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Сжать скрипты и стили
+        run: npx --yes esbuild@0.28.2 public/*.js public/style.css --minify --charset=utf8 --log-level=warning --outdir=public --allow-overwrite
       - uses: actions/upload-pages-artifact@v3
         with:
           path: public

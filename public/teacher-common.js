@@ -9,7 +9,8 @@ async function requireLogin() {
   }
   const user = data.session.user;
   document.getElementById('me').textContent = (user.user_metadata && user.user_metadata.name) || user.email;
-  refreshAiUsage();
+  sessionCache.user = user.id;
+  refreshAiUsage({ cached: true });
   showAdminLink();
   return user;
 }
@@ -22,11 +23,29 @@ function teacherHeader() {
     <span class="row"><span class="badge" id="ai-usage" hidden></span><span class="muted" id="me"></span><button class="secondary small" id="logout">${t('logout')}</button></span></div></header>`;
 }
 
+// Небольшой кэш на время вкладки (sessionStorage): шапка не ждёт сервер на каждой странице.
+const sessionCache = {
+  user: '',
+  get(key, maxAgeMs) {
+    try {
+      const v = JSON.parse(sessionStorage.getItem('cache:' + key) || 'null');
+      if (v && v.user === this.user && Date.now() - v.at < maxAgeMs) return v.data;
+    } catch {}
+    return undefined;
+  },
+  set(key, data) {
+    try { sessionStorage.setItem('cache:' + key, JSON.stringify({ user: this.user, at: Date.now(), data })); } catch {}
+  },
+};
+
 // Ссылка «Админ» в шапке — только администраторам сайта и админам организаций.
 async function showAdminLink() {
-  try {
-    if (!(await rpc('admin_role'))) return;
-  } catch { return; }
+  let role = sessionCache.get('admin_role', 10 * 60 * 1000);
+  if (role === undefined) {
+    try { role = await rpc('admin_role'); } catch { return; }
+    sessionCache.set('admin_role', role || null);
+  }
+  if (!role) return;
   const nav = document.querySelector('header .nav');
   if (!nav || nav.querySelector('[href="admin.html"]')) return;
   const a = el('a', { href: 'admin.html' }, t('admin'));
@@ -58,10 +77,16 @@ function aiAccessText(s) {
   }
   return [t('ai_trial_ended'), t('ai_trial_ended_hint')];
 }
-async function refreshAiUsage() {
+// { cached: true } — при открытии страницы: свежий (до 2 минут) ответ берём из кэша вкладки,
+// не вызывая функцию grade. После проверки ИИ страницы вызывают без него, чтобы обновить сумму.
+async function refreshAiUsage(opts = {}) {
   const box = document.getElementById('ai-usage');
   try {
-    const u = await callFunction('grade', { action: 'usage' });
+    let u = opts.cached ? sessionCache.get('ai_usage', 2 * 60 * 1000) : undefined;
+    if (u === undefined) {
+      u = await callFunction('grade', { action: 'usage' });
+      sessionCache.set('ai_usage', u);
+    }
     box.classList.remove('away');
     // Учитель на общем ключе сайта: пробный период, разрешение администратора или пробный период закончился.
     if (u.mode === 'shared' && u.access) {

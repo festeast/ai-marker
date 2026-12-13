@@ -1,13 +1,34 @@
 // Разрешённые учителем инструменты на странице экзамена: открываются панелью поверх страницы,
 // ученик никуда не уходит; недостающий инструмент можно попросить у учителя.
 // ExamTools.mount(tools, { sheet, storeKey, requests, ask, refresh }) — вызывается из exam.html.
-// Нужны app.js (el, t), calc-engine.js, а для отдельных инструментов — code-runner.js и periodic-data.js.
+// Нужны app.js (el, t), calc-engine.js, code-runner.js. Файлы tool-gc.js, tool-graph.js, tool-periodic.js
+// (с periodic-data.js) подгружаются сами — см. SCRIPTS.
 const ExamTools = (() => {
   const ORDER = ['calculator', 'gc', 'graph', 'code', 'periodic', 'sheet'];
   const ICONS = { calculator: '🧮', gc: '📟', graph: '📈', code: '💻', periodic: '⚛', sheet: '📄' };
   let panel, body, titleEl, dock, current = null;
   const built = {};
   let opts = {};
+  // Большие инструменты лежат в отдельных файлах и загружаются, только если учитель их разрешил
+  // (сразу при показе кнопок, чтобы работали и при пропавшей потом связи).
+  const SCRIPTS = { gc: ['tool-gc.js'], graph: ['tool-graph.js'], periodic: ['periodic-data.js', 'tool-periodic.js'] };
+  const VER = document.currentScript && document.currentScript.src.includes('?') ? document.currentScript.src.slice(document.currentScript.src.indexOf('?')) : '';
+  const loading = {};
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = src + VER; s.onload = resolve; s.onerror = () => { s.remove(); reject(appError('network')); };
+      document.head.append(s);
+    });
+  }
+  function need(k) {
+    if (BUILD[k] || !SCRIPTS[k]) return Promise.resolve();
+    if (!loading[k]) {
+      loading[k] = SCRIPTS[k].reduce((p, src) => p.then(() => loadScript(src)), Promise.resolve())
+        .catch((err) => { delete loading[k]; throw err; });
+    }
+    return loading[k];
+  }
   const store = {
     get(k) { try { return localStorage.getItem(opts.storeKey + ':tool:' + k); } catch { return null; } },
     set(k, v) { try { localStorage.setItem(opts.storeKey + ':tool:' + k, v); } catch {} },
@@ -41,6 +62,7 @@ const ExamTools = (() => {
     const before = new Set(tools);
     const was = new Map(requests.map((r) => [r.tool, r.status]));
     tools = ORDER.filter((k) => (st.tools || []).includes(k));
+    for (const k of tools) need(k).catch(() => {});
     requests = st.requests || [];
     if (st.toolsSheet !== undefined && st.toolsSheet !== sheetText) { sheetText = st.toolsSheet || ''; delete built.sheet; }
     if (!first) {
@@ -68,6 +90,13 @@ const ExamTools = (() => {
     titleEl.textContent = t(k === 'ask' ? 'tool_ask_title' : 'tool_' + k);
     panel.classList.toggle('wide', k === 'periodic' || k === 'graph');
     if (k === 'ask') delete built.ask; // список запросов всегда свежий
+    if (!BUILD[k]) {
+      body.replaceChildren(el('p', { class: 'muted' }, t('tool_loading')));
+      panel.hidden = false;
+      need(k).then(() => { if (current === k) open(k); })
+        .catch((err) => { if (current === k) body.replaceChildren(el('p', { class: 'error' }, err.message)); });
+      return;
+    }
     if (!built[k]) built[k] = BUILD[k]();
     body.replaceChildren(built[k].node);
     // панель над кнопками: на узком экране они могут занять две строки

@@ -139,7 +139,7 @@ async function renderExamMeta(box, exam) {
 
 // Разрешённые на экзамене инструменты (калькулятор, таблица Менделеева и т. д.) — галочки и справочный лист.
 // Сохраняется сразу; ученик видит изменения, когда открывает или перезагружает страницу экзамена.
-const EXAM_TOOLS = ['calculator', 'graph', 'code', 'periodic', 'sheet'];
+const EXAM_TOOLS = ['calculator', 'gc', 'graph', 'code', 'periodic', 'sheet'];
 function renderToolsEditor(box, exam, { heading = true, onSave } = {}) {
   const chosen = new Set(exam.tools || []);
   const msg = el('span', { class: 'muted' });

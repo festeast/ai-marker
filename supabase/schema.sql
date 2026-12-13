@@ -17,6 +17,13 @@ create table if not exists public.exams (
 );
 -- Добавлено позже: класс или группа (для анализа по классам).
 alter table public.exams add column if not exists class_name text;
+-- Экзамен в «Сообществе»: shared_at не пустой. Другие учителя видят вопросы и могут скопировать
+-- экзамен себе черновиком (copied_from — откуда скопирован, для счётчика копий).
+alter table public.exams add column if not exists shared_at timestamptz;
+alter table public.exams add column if not exists share_note text;
+alter table public.exams add column if not exists copied_from bigint references public.exams(id) on delete set null;
+create index if not exists exams_shared on public.exams(shared_at) where shared_at is not null;
+create index if not exists exams_copied_from on public.exams(copied_from) where copied_from is not null;
 -- Добавлено позже: смешанный экзамен (тест + открытые вопросы) и перемешивание для каждого ученика.
 alter table public.exams drop constraint if exists exams_type_check;
 alter table public.exams add constraint exams_type_check check (type in ('quiz', 'text', 'mixed'));
@@ -467,8 +474,9 @@ language plpgsql stable security definer set search_path = public as $$
 begin
   if auth.uid() is null then raise exception 'unauthorized'; end if;
   return coalesce((
-    select jsonb_agg(_exam_json(e) || jsonb_build_object(
-      'participantCount', (select count(*) from participants p where p.exam_id = e.id))
+    select jsonb_agg(_exam_json(e) || jsonb_strip_nulls(jsonb_build_object(
+      'participantCount', (select count(*) from participants p where p.exam_id = e.id),
+      'sharedAt', e.shared_at))   -- опубликован в «Сообществе»
       order by e.created_at desc)
     from exams e where e.teacher_id = auth.uid()), '[]'::jsonb);
 end $$;
@@ -3432,6 +3440,188 @@ begin
   update problem_swaps set status = 'cancelled', answered_at = now()
   where status = 'pending' and (from_id = st.id or to_id = st.id);
 end $$;
+
+-- ---------- Профиль учителя и «Сообщество»: учителя делятся экзаменами ----------
+-- Профиль: имя, о себе, школа, предмет и фото. Фото — маленькая картинка data:image/… (браузер сам
+-- уменьшает её до 256 px), чтобы не заводить отдельное хранилище.
+create table if not exists public.profiles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  display_name text,
+  bio text,
+  school text,
+  subject text,
+  avatar text,
+  updated_at timestamptz not null default now()
+);
+alter table public.profiles enable row level security;
+
+
+create table if not exists public.exam_likes (
+  exam_id bigint not null references public.exams(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  created_at timestamptz not null default now(),
+  primary key (exam_id, user_id)
+);
+alter table public.exam_likes enable row level security;
+
+-- Карточка учителя для чужих глаз: без почты.
+create or replace function public._teacher_card(p_user uuid) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_strip_nulls(jsonb_build_object(
+    'id', u.id,
+    'name', coalesce(nullif(trim(p.display_name), ''), nullif(trim(u.raw_user_meta_data->>'name'), ''), split_part(u.email, '@', 1)),
+    'avatar', p.avatar, 'school', p.school, 'subject', p.subject))
+  from auth.users u left join profiles p on p.user_id = u.id where u.id = p_user
+$$;
+
+create or replace function public.my_profile() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  return _teacher_card(auth.uid()) || jsonb_strip_nulls(jsonb_build_object(
+    'bio', (select bio from profiles where user_id = auth.uid()),
+    'shared', (select count(*) from exams where teacher_id = auth.uid() and shared_at is not null),
+    'likes', (select count(*) from exam_likes l join exams e on e.id = l.exam_id where e.teacher_id = auth.uid()),
+    'copies', (select count(*) from exams c join exams e on e.id = c.copied_from
+               where e.teacher_id = auth.uid() and c.teacher_id <> auth.uid())));
+end $$;
+
+create or replace function public.save_profile(p_name text, p_bio text, p_school text, p_subject text, p_avatar text)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  if length(coalesce(p_name, '')) > 80 or length(coalesce(p_bio, '')) > 600
+     or length(coalesce(p_school, '')) > 120 or length(coalesce(p_subject, '')) > 80 then
+    raise exception 'profile_too_long';
+  end if;
+  if coalesce(p_avatar, '') <> '' and (p_avatar !~ '^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$' or length(p_avatar) > 150000) then
+    raise exception 'bad_avatar';
+  end if;
+  insert into profiles (user_id, display_name, bio, school, subject, avatar, updated_at)
+  values (auth.uid(), nullif(trim(p_name), ''), nullif(trim(p_bio), ''), nullif(trim(p_school), ''),
+          nullif(trim(p_subject), ''), nullif(p_avatar, ''), now())
+  on conflict (user_id) do update set display_name = excluded.display_name, bio = excluded.bio,
+    school = excluded.school, subject = excluded.subject, avatar = excluded.avatar, updated_at = now();
+  return my_profile();
+end $$;
+
+-- Опубликовать свой экзамен в «Сообществе» (или снять). Пустой экзамен публиковать нельзя.
+create or replace function public.set_exam_shared(p_exam_id bigint, p_shared boolean, p_note text default null)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare e exams := _own_exam(p_exam_id);
+begin
+  if length(coalesce(p_note, '')) > 300 then raise exception 'profile_too_long'; end if;
+  if p_shared and not exists (select 1 from questions where exam_id = e.id) then raise exception 'no_questions'; end if;
+  update exams set shared_at = case when p_shared then coalesce(shared_at, now()) end,
+    share_note = case when p_shared then nullif(trim(p_note), '') end
+  where id = e.id;
+  return jsonb_build_object('id', e.id, 'shared', p_shared);
+end $$;
+
+-- Карточка экзамена в ленте.
+create or replace function public._shared_card(e public.exams) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select jsonb_strip_nulls(jsonb_build_object(
+    'id', e.id, 'title', e.title, 'type', e.type, 'note', e.share_note, 'sharedAt', e.shared_at,
+    'questionCount', (select count(*) from questions q where q.exam_id = e.id),
+    'points', (select coalesce(sum(points), 0) from questions q where q.exam_id = e.id),
+    'kinds', (select jsonb_agg(distinct q.kind) from questions q where q.exam_id = e.id),
+    'author', _teacher_card(e.teacher_id),
+    'mine', e.teacher_id = auth.uid(),
+    'likes', (select count(*) from exam_likes l where l.exam_id = e.id),
+    'liked', exists (select 1 from exam_likes l where l.exam_id = e.id and l.user_id = auth.uid()),
+    'copies', (select count(*) from exams c where c.copied_from = e.id and c.teacher_id <> e.teacher_id)))
+$$;
+
+-- Лента «Сообщества»: поиск по названию, описанию, автору, школе и предмету; сортировка new | popular;
+-- p_author — только экзамены одного учителя (его страница).
+create or replace function public.community_exams(p_query text default null, p_sort text default 'new',
+  p_author uuid default null, p_limit int default 60) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare q text := nullif(trim(coalesce(p_query, '')), '');
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  return coalesce((
+    select jsonb_agg(_shared_card(x.e) order by x.ord)
+    from (
+      select e, row_number() over (order by
+          case when p_sort = 'popular' then (select count(*) from exam_likes l where l.exam_id = e.id)
+            + 2 * (select count(*) from exams c where c.copied_from = e.id and c.teacher_id <> e.teacher_id) end desc nulls last,
+          e.shared_at desc) as ord
+      from exams e
+      left join profiles p on p.user_id = e.teacher_id
+      left join auth.users u on u.id = e.teacher_id
+      where e.shared_at is not null
+        and (p_author is null or e.teacher_id = p_author)
+        and (q is null or concat_ws(' ', e.title, e.share_note, p.display_name, p.school, p.subject, u.raw_user_meta_data->>'name') ilike '%' || q || '%')
+      order by 2
+      limit least(greatest(coalesce(p_limit, 60), 1), 200)
+    ) x), '[]'::jsonb);
+end $$;
+
+-- Страница учителя: карточка, «о себе» и счётчики.
+create or replace function public.teacher_public_profile(p_user uuid) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  if not exists (select 1 from auth.users where id = p_user) then raise exception 'not_found'; end if;
+  return _teacher_card(p_user) || jsonb_strip_nulls(jsonb_build_object(
+    'bio', (select bio from profiles where user_id = p_user),
+    'shared', (select count(*) from exams where teacher_id = p_user and shared_at is not null),
+    'likes', (select count(*) from exam_likes l join exams e on e.id = l.exam_id where e.teacher_id = p_user),
+    'copies', (select count(*) from exams c join exams e on e.id = c.copied_from where e.teacher_id = p_user and c.teacher_id <> p_user)));
+end $$;
+
+-- Просмотр опубликованного экзамена: вопросы и варианты без правильных ответов (ответы — после копирования).
+create or replace function public.shared_exam_preview(p_exam_id bigint) returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare e exams;
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  select * into e from exams where id = p_exam_id and (shared_at is not null or teacher_id = auth.uid());
+  if not found then raise exception 'not_shared'; end if;
+  return _shared_card(e) || jsonb_build_object('questions', coalesce((
+    select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+      'kind', q.kind, 'text', q.text, 'points', q.points, 'lang', q.code_lang,
+      'options', case when q.kind in ('choice', 'order') then q.options end)) order by q.position)
+    from questions q where q.exam_id = e.id), '[]'::jsonb));
+end $$;
+
+create or replace function public.toggle_exam_like(p_exam_id bigint) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare liked boolean;
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  if not exists (select 1 from exams where id = p_exam_id and shared_at is not null) then raise exception 'not_shared'; end if;
+  delete from exam_likes where exam_id = p_exam_id and user_id = auth.uid();
+  liked := not found;
+  if liked then insert into exam_likes (exam_id, user_id) values (p_exam_id, auth.uid()); end if;
+  return jsonb_build_object('liked', liked, 'likes', (select count(*) from exam_likes where exam_id = p_exam_id));
+end $$;
+
+-- Копия чужого опубликованного экзамена — новый черновик учителя. Материалы библиотеки автора,
+-- класс и настройки строгого режима не копируются: это личное у каждого учителя.
+create or replace function public.copy_shared_exam(p_exam_id bigint, p_title text default null) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  e exams;
+  c exams;
+begin
+  if auth.uid() is null then raise exception 'unauthorized'; end if;
+  select * into e from exams where id = p_exam_id and (shared_at is not null or teacher_id = auth.uid());
+  if not found then raise exception 'not_shared'; end if;
+  insert into exams (teacher_id, title, type, shuffle, tools, tools_sheet, pick_count, copied_from)
+  values (auth.uid(), left(coalesce(nullif(trim(p_title), ''), e.title), 200), e.type, e.shuffle, e.tools, e.tools_sheet, e.pick_count, e.id)
+  returning * into c;
+  insert into questions (exam_id, position, kind, text, options, correct_index, points, reference, rubric, code_lang, starter, tests, spec)
+  select c.id, position, kind, text, options, correct_index, points, reference, rubric, code_lang, starter, tests, spec
+  from questions where exam_id = e.id order by position;
+  return _exam_json(c);
+end $$;
+
+revoke execute on function public._teacher_card(uuid), public._shared_card(public.exams) from public, anon, authenticated;
 
 -- @problem-set:begin (создано tools/problem/build.py — не править вручную)
 create or replace function public._problem_set() returns jsonb

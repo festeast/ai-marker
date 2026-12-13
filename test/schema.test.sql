@@ -1230,3 +1230,40 @@ select pg_temp.check(problem_attempt(:'p3')->>'stage' = '1', 'учитель в�
 select pg_temp.check(jsonb_array_length(problem_room(:'p1')->'messages') = 0, 'сообщение удалено');
 select pg_temp.check((select count(*) from classwork_tasks) = 0, 'ученик не читает таблицы');
 reset role;
+
+-- ---------- профиль учителя и «Сообщество» ----------
+set role authenticated;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select pg_temp.check(my_profile()->>'name' = 'a', 'имя по умолчанию — начало почты');
+select pg_temp.expect_error($$ select save_profile('A', 'x', 's', 'm', 'javascript:alert(1)') $$, 'bad_avatar');
+select pg_temp.expect_error(format('select save_profile(%L, null, null, null, null)', repeat('x', 81)), 'profile_too_long');
+select pg_temp.check(save_profile('Айгуль', 'Учитель информатики', 'Школа 5', 'Информатика', 'data:image/jpeg;base64,AAAA')->>'school' = 'Школа 5', 'профиль сохранён');
+select create_exam('Пустой', 'quiz')->>'id' as empty_id \gset
+select pg_temp.expect_error(format('select set_exam_shared(%s, true)', :empty_id), 'no_questions');
+select set_exam_shared(:exam_id, true, 'Для 7 класса');
+select pg_temp.check((select e->>'sharedAt' from jsonb_array_elements(list_exams()) e where (e->>'id')::bigint = :exam_id) is not null, 'опубликованный экзамен отмечен');
+-- учитель B видит ленту, ставит лайк и копирует
+set request.jwt.claim.sub = '22222222-2222-2222-2222-222222222222';
+select pg_temp.check(community_exams()->0->>'title' = 'Алгебра 7 класс' and community_exams()->0->'author'->>'name' = 'Айгуль'
+  and not (community_exams()->0->'author' ? 'email'), 'лента: экзамен и автор без почты');
+select pg_temp.check(jsonb_array_length(community_exams('школа 5')) = 1 and jsonb_array_length(community_exams('нет такого')) = 0, 'поиск по школе');
+select pg_temp.check(not (shared_exam_preview(:exam_id)->'questions'->0 ? 'correctIndex'), 'в просмотре нет ответов');
+select pg_temp.expect_error(format('select shared_exam_preview(%s)', :empty_id), 'not_shared');
+select pg_temp.check((toggle_exam_like(:exam_id)->>'liked')::boolean, 'лайк');
+select pg_temp.check(not (toggle_exam_like(:exam_id)->>'liked')::boolean, 'лайк снят');
+select toggle_exam_like(:exam_id);
+select copy_shared_exam(:exam_id)->>'id' as copy_id \gset
+select pg_temp.check((select e->>'status' from jsonb_array_elements(list_exams()) e where (e->>'id')::bigint = :copy_id) = 'draft', 'копия — черновик B');
+select pg_temp.check(jsonb_array_length(save_exam(:copy_id, 'Алгебра (копия)', (select jsonb_agg(jsonb_build_object('text', q->>'text', 'options', q->'options', 'correctIndex', (q->>'correctIndex')::int)) from jsonb_array_elements(get_exam(:copy_id)->'questions') q))->'questions') = 2, 'копия с ответами, можно править');
+select pg_temp.check((community_exams()->0->>'likes')::int = 1 and (community_exams()->0->>'copies')::int = 1 and (community_exams()->0->>'liked')::boolean, 'счётчики');
+select pg_temp.check((teacher_public_profile('11111111-1111-1111-1111-111111111111')->>'copies')::int = 1, 'страница учителя');
+select pg_temp.expect_error(format('select set_exam_shared(%s, false)', :exam_id), 'not_found');
+-- автор снимает с публикации
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select set_exam_shared(:exam_id, false);
+select pg_temp.check(community_exams() = '[]'::jsonb, 'снят с публикации');
+reset request.jwt.claim.sub;
+set role anon;
+select pg_temp.expect_error($$ select community_exams() $$, 'unauthorized');
+select pg_temp.expect_error($$ select my_profile() $$, 'unauthorized');
+reset role;

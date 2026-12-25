@@ -727,3 +727,8 @@ details.material-text > summary { cursor: pointer; }
 @media (max-width: 600px) { .profile-top { flex-wrap: wrap; justify-content: space-between; } .profile-info { flex-basis: 100%; order: 3; } }
 .tabs { overflow-x: auto; scrollbar-width: none; }
 .tabs .tab { white-space: nowrap; }
+
+/* ИИ-ученик: подсветка вопроса при переходе из отчёта */
+.question.sim-flash { outline: 3px solid var(--accent); outline-offset: 2px; transition: outline-color .3s; }
+#sim-report h3 { margin-top: 18px; }
+#sim-report td { vertical-align: top; }

@@ -727,3 +727,7 @@ details.material-text > summary { cursor: pointer; }
 @media (max-width: 600px) { .profile-top { flex-wrap: wrap; justify-content: space-between; } .profile-info { flex-basis: 100%; order: 3; } }
 .tabs { overflow-x: auto; scrollbar-width: none; }
 .tabs .tab { white-space: nowrap; }
+/* Примерная оценка ученику после сдачи */
+.estimate { border-top: 1px solid var(--line, #e5e7eb); margin-top: 12px; padding-top: 12px; }
+.estimate h2 { margin: 0 0 6px; font-size: 1.1rem; }
+.estimate-score { font-size: 1.6rem; font-weight: 700; margin: 4px 0 8px; }

@@ -50,7 +50,16 @@
         <button type="button" id="submit-ok" data-i18n="submit"></button>
       </div>
     </dialog>
-    <div class="card" id="done" hidden><p class="ok" data-i18n="submitted_msg"></p></div>
+    <div class="card" id="done" hidden>
+      <p class="ok" data-i18n="submitted_msg"></p>
+      <div class="estimate" id="estimate" hidden>
+        <h2 data-i18n="est_title"></h2>
+        <p class="estimate-score" id="est-score"></p>
+        <p class="muted" id="est-pending" hidden></p>
+        <p class="muted" id="est-checking" data-i18n="est_checking" hidden></p>
+        <p class="warn" data-i18n="est_warning"></p>
+      </div>
+    </div>
     <div class="error" id="err"></div>
   </main>
   <div class="strict-toast" id="toast" role="alert" hidden></div>
@@ -337,9 +346,51 @@
       } finally { submitting = false; }
     }
 
-    function finishAttempt() {
+    function finishAttempt(estimate) {
       try { localStorage.removeItem(localKey); localStorage.removeItem(submitKey); } catch {}
       showDone();
+      showEstimate(estimate).catch(() => {});
+    }
+
+    // Примерная оценка после сдачи: только итог из максимума, без верных ответов и комментариев.
+    // В режиме ai открытые вопросы оценивает ИИ (один раз на работу) — пока он думает, показываем балл за тест.
+    function renderEstimate(est, checking) {
+      const box = document.getElementById('estimate');
+      box.hidden = !est;
+      if (!est) return;
+      const max = Number(est.max) || 0, score = Number(est.score) || 0;
+      const pct = max ? Math.round(score * 100 / max) : 0;
+      document.getElementById('est-score').textContent = t('est_score')
+        .replace('{score}', score.toLocaleString(LOCALE)).replace('{max}', max.toLocaleString(LOCALE)).replace('{pct}', pct);
+      const pending = document.getElementById('est-pending');
+      pending.hidden = checking || !(est.pending > 0);
+      pending.textContent = t('est_pending').replace('{n}', est.pending).replace('{points}', Number(est.pendingPoints).toLocaleString(LOCALE));
+      document.getElementById('est-checking').hidden = !checking;
+    }
+
+    let estimateShown = false;
+    async function showEstimate(est) {
+      if (estimateShown) return;
+      estimateShown = true;
+      if (est === undefined) est = await rpc('attempt_estimate', { p_token: token }, 15000).catch(() => null);
+      if (!est) return renderEstimate(null);
+      if (est.mode === 'ai' && !est.status) {
+        renderEstimate(est, true);
+        try {
+          const res = await callFunction('grade', { action: 'estimate', token, lang: LANG });
+          if (res && res.estimate) est = res.estimate;
+        } catch {}
+        if (est.status !== 'done' && est.status !== 'failed') {
+          est = await rpc('attempt_estimate', { p_token: token }, 15000).catch(() => est);
+        }
+      }
+      // ИИ ещё проверяет (например, страницу перезагрузили, пока шла оценка) — смотрим ещё несколько раз.
+      for (let i = 0; est && est.status === 'pending' && i < 12; i++) {
+        renderEstimate(est, true);
+        await new Promise((r) => setTimeout(r, 5000));
+        est = await rpc('attempt_estimate', { p_token: token }, 15000).catch(() => est);
+      }
+      renderEstimate(est, false);
     }
 
     window.addEventListener('online', () => { if (!online) { retryDelay = 2000; flush(); } });
@@ -437,7 +488,7 @@
       const data = await rpc('get_attempt', { p_token: token });
       document.getElementById('who').textContent = data.name;
       Object.assign(answers, data.answers);
-      if (data.submitted) return finishAttempt();
+      if (data.submitted) return finishAttempt(data.estimate);
       if (data.exam.status !== 'published') throw new Error(t('err_exam_not_open'));
       // Ответы с этого устройства новее серверных: часть могла не успеть уйти.
       let local = null;

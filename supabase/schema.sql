@@ -41,6 +41,14 @@ alter table public.exams add column if not exists strict_mode boolean not null d
 alter table public.exams add column if not exists max_leaves int;
 -- Добавлено позже: каждому ученику — свой вариант из pick_count случайных вопросов экзамена (null — все вопросы).
 alter table public.exams add column if not exists pick_count int;
+-- Добавлено позже: примерная оценка ученику сразу после сдачи.
+--   off  — ученик видит только «Работа сдана»;
+--   auto — примерный балл за то, что проверяется автоматически (тест, формулы, таблицы), открытые вопросы ждут учителя;
+--   ai   — открытые вопросы и код сразу оценивает недорогая модель ИИ (функция grade, action "estimate").
+-- Ученик видит только итог и предупреждение, что учитель может изменить оценку (верных ответов и комментариев — нет).
+alter table public.exams add column if not exists instant_score text not null default 'ai';
+alter table public.exams drop constraint if exists exams_instant_score_check;
+alter table public.exams add constraint exams_instant_score_check check (instant_score in ('off', 'auto', 'ai'));
 
 create table if not exists public.questions (
   id bigint generated always as identity primary key,
@@ -99,6 +107,10 @@ create table if not exists public.participants (
   submitted_at timestamptz
 );
 alter table public.participants add column if not exists locked_at timestamptz;
+-- Оценка ИИ сразу после сдачи: когда запрошена и чем кончилась (pending | done | failed | skipped).
+-- Одна попытка на работу, чтобы сдача не стала способом без конца тратить деньги на ИИ.
+alter table public.participants add column if not exists estimate_at timestamptz;
+alter table public.participants add column if not exists estimate_status text;
 
 create table if not exists public.answers (
   participant_id bigint not null references public.participants(id) on delete cascade,
@@ -198,7 +210,8 @@ language sql stable as $$
     'id', e.id, 'title', e.title, 'type', e.type, 'status', e.status, 'code', e.code,
     'createdAt', e.created_at, 'publishedAt', e.published_at, 'className', e.class_name, 'shuffle', e.shuffle,
     'tools', to_jsonb(e.tools), 'toolsSheet', e.tools_sheet,
-    'strictMode', e.strict_mode, 'maxLeaves', e.max_leaves, 'pickCount', e.pick_count)
+    'strictMode', e.strict_mode, 'maxLeaves', e.max_leaves, 'pickCount', e.pick_count,
+    'instantScore', e.instant_score)
 $$;
 
 create or replace function public._questions_json(p_exam_id bigint, p_with_answers boolean) returns jsonb
@@ -766,8 +779,8 @@ declare
   c exams;
 begin
   if coalesce(trim(p_title), '') = '' then raise exception 'title_required'; end if;
-  insert into exams (teacher_id, title, type, class_name, shuffle, strict_mode, max_leaves, tools, tools_sheet, pick_count)
-  values (e.teacher_id, left(trim(p_title), 200), e.type, e.class_name, e.shuffle, e.strict_mode, e.max_leaves, e.tools, e.tools_sheet, e.pick_count)
+  insert into exams (teacher_id, title, type, class_name, shuffle, strict_mode, max_leaves, tools, tools_sheet, pick_count, instant_score)
+  values (e.teacher_id, left(trim(p_title), 200), e.type, e.class_name, e.shuffle, e.strict_mode, e.max_leaves, e.tools, e.tools_sheet, e.pick_count, e.instant_score)
   returning * into c;
   insert into questions (exam_id, position, kind, text, options, correct_index, points, reference, rubric, code_lang, starter, tests, spec)
   select c.id, position, kind, text, options, correct_index, points, reference, rubric, code_lang, starter, tests, spec
@@ -1081,6 +1094,7 @@ begin
       'strictMode', e.strict_mode, 'maxLeaves', e.max_leaves),
     'locked', p.locked_at is not null,
     'leaveCount', _leaves_since_unlock(p.id),
+    'estimate', _attempt_estimate(p),
     'questions', _student_questions(e, p.token::text),
     'answers', coalesce((select jsonb_object_agg(a.question_id::text, a.value) from answers a where a.participant_id = p.id), '{}'::jsonb));
 end $$;
@@ -3622,6 +3636,111 @@ begin
 end $$;
 
 revoke execute on function public._teacher_card(uuid), public._shared_card(public.exams) from public, anon, authenticated;
+
+-- ---------- Примерная оценка ученику сразу после сдачи ----------
+-- Сколько работ одного экзамена ИИ проверяет сразу (дальше — только автопроверка, остальное оценит учитель).
+create or replace function public._estimate_limit() returns int language sql immutable as $$ select 200 $$;
+
+-- Что видит ученик после сдачи: примерный балл из максимума его варианта и сколько вопросов ещё ждут оценки.
+-- null — работа не сдана или учитель выключил показ.
+create or replace function public._attempt_estimate(p public.participants) returns jsonb
+language sql stable security definer set search_path = public as $$
+  select case when p.submitted_at is not null and e.instant_score <> 'off' then jsonb_build_object(
+    'mode', e.instant_score,
+    'status', p.estimate_status,
+    'score', coalesce(sum(_q_score(q, a.value, g.score)), 0),
+    'max', coalesce(sum(q.points), 0),
+    'pending', count(q.id) filter (where q.kind in ('text', 'code') and g.score is null),
+    'pendingPoints', coalesce(sum(q.points) filter (where q.kind in ('text', 'code') and g.score is null), 0)) end
+  from exams e
+  left join lateral _p_questions(p) q on true
+  left join answers a on a.question_id = q.id and a.participant_id = p.id
+  left join grades g on g.question_id = q.id and g.participant_id = p.id
+  where e.id = p.exam_id
+  group by e.instant_score
+$$;
+
+-- Ученик после сдачи (страница экзамена опрашивает, пока ИИ проверяет).
+create or replace function public.attempt_estimate(p_token uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+begin
+  return _attempt_estimate(_attempt(p_token));
+end $$;
+
+-- Учитель выбирает, что показывать ученику сразу после сдачи. Можно менять и во время экзамена.
+create or replace function public.set_exam_instant(p_exam_id bigint, p_mode text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare e exams := _own_exam(p_exam_id);
+begin
+  if p_mode is null or p_mode not in ('off', 'auto', 'ai') then raise exception 'invalid_request'; end if;
+  update exams set instant_score = p_mode where id = e.id returning * into e;
+  return _exam_json(e);
+end $$;
+
+-- Только для функции grade (service_role): одна оценка ИИ на сданную работу. Отмечает работу и отдаёт
+-- вопросы, которые нужно оценить (открытые и код без оценки; формулы и таблицы, где автопроверка дала не всё).
+-- null — оценивать не нужно (не сдана, режим не ai, уже оценивали). После лимита на экзамен — skipped.
+create or replace function public.estimate_claim(p_token uuid) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  p participants;
+  e exams;
+begin
+  select * into p from participants where token = p_token for update;
+  if not found then raise exception 'unauthorized'; end if;
+  select * into e from exams where id = p.exam_id;
+  if p.submitted_at is null or e.instant_score <> 'ai' or p.estimate_at is not null then return null; end if;
+  if (select count(*) from participants where exam_id = e.id and estimate_at is not null) >= _estimate_limit() then
+    update participants set estimate_at = now(), estimate_status = 'skipped' where id = p.id;
+    return null;
+  end if;
+  update participants set estimate_at = now(), estimate_status = 'pending' where id = p.id;
+  return jsonb_build_object('participantId', p.id, 'examId', e.id, 'teacherId', e.teacher_id, 'title', e.title,
+    'questions', coalesce((
+      select jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
+        'id', q.id, 'kind', q.kind, 'text', q.text, 'points', q.points, 'reference', q.reference, 'rubric', q.rubric,
+        'lang', q.code_lang, 'spec', q.spec, 'value', a.value,
+        'auto', case when q.kind in ('formula', 'table') then _auto_score(q, a.value) end)) order by q.position)
+      from _p_questions(p) q
+      left join answers a on a.question_id = q.id and a.participant_id = p.id
+      left join grades g on g.question_id = q.id and g.participant_id = p.id
+      where g.score is null and (q.kind in ('text', 'code')
+        or (q.kind in ('formula', 'table') and coalesce(a.value, '') <> '' and _auto_score(q, a.value) < q.points))), '[]'::jsonb));
+end $$;
+
+-- Только для функции grade: сохраняет оценки ИИ сразу после сдачи (source 'ai', учитель их видит и может исправить).
+-- Оценку, которая уже есть (учителя, тестов или ИИ), не трогает. p_status: done | failed.
+create or replace function public.estimate_save(p_participant_id bigint, p_grades jsonb, p_status text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare p participants;
+begin
+  select * into p from participants where id = p_participant_id;
+  if not found then raise exception 'not_found'; end if;
+  if p_status is null or p_status not in ('done', 'failed') then raise exception 'invalid_request'; end if;
+  if jsonb_typeof(p_grades) = 'array' then
+    insert into grades (participant_id, question_id, score, comment, source, criteria, updated_at)
+    select p.id, q.id,
+           trim_scale(greatest(0, least(q.points, coalesce(_criteria_sum(c.v), round((g->>'score')::numeric * 2) / 2)))),
+           nullif(left(trim(coalesce(g->>'comment', '')), 5000), ''),
+           'ai', c.v, now()
+    from jsonb_array_elements(p_grades) g
+    join _p_questions(p) q on q.id = (g->>'questionId')::bigint and q.kind in ('text', 'code', 'formula', 'table')
+    cross join lateral (select _clean_criteria(q, g->'criteria') as v) c
+    where jsonb_typeof(g->'score') = 'number'
+    on conflict (participant_id, question_id) do nothing;
+  end if;
+  update participants set estimate_status = p_status where id = p.id returning * into p;
+  return _attempt_estimate(p);
+end $$;
+
+revoke execute on function public._attempt_estimate(public.participants), public.estimate_claim(uuid),
+  public.estimate_save(bigint, jsonb, text) from public, anon, authenticated;
+do $do$ begin
+  if exists (select from pg_roles where rolname = 'service_role') then
+    grant execute on function public.estimate_claim(uuid), public.estimate_save(bigint, jsonb, text),
+      public.attempt_estimate(uuid) to service_role;
+  end if;
+end $do$;
 
 -- @problem-set:begin (создано tools/problem/build.py — не править вручную)
 create or replace function public._problem_set() returns jsonb

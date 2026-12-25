@@ -33,6 +33,13 @@
         <input type="number" id="pick-count" min="1" max="500" style="max-width:120px">
         <p class="small" id="pick-note"></p>
       </div>
+      <label for="instant" data-i18n="instant_label"></label>
+      <select id="instant">
+        <option value="ai" data-i18n="instant_ai"></option>
+        <option value="auto" data-i18n="instant_auto"></option>
+        <option value="off" data-i18n="instant_off"></option>
+      </select>
+      <p class="muted small" data-i18n="instant_hint"></p>
       <div id="meta"></div>
     </div>
     <div class="card" id="tools"></div>
@@ -648,6 +655,13 @@
       });
       pick.addEventListener('change', savePick);
       pickCount.addEventListener('change', savePick);
+      const instant = document.getElementById('instant');
+      instant.value = exam.instantScore || 'ai';
+      instant.addEventListener('change', withErrors(async () => {
+        const res = await rpc('set_exam_instant', { p_exam_id: id, p_mode: instant.value });
+        exam.instantScore = res.instantScore;
+        instant.value = exam.instantScore;
+      }));
       if (!exam.questions.length) exam.questions.push(blankQuestion());
       render();
       updatePickNote();

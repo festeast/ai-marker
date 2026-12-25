@@ -15,15 +15,24 @@
 // Учитель может сохранить свой ключ OpenRouter ({ action: "set_key", key }): тогда его запросы идут по его ключу.
 // Ключ учителя читаем через RPC ai_account с ключом SUPABASE_SERVICE_ROLE_KEY (Supabase даёт его функции сам).
 // В базе ключ лежит зашифрованным (AES-GCM); пароль шифрования — секрет AI_KEY_SECRET, он есть только у функции.
+//
+// Примерная оценка сразу после сдачи: страница ученика (без входа) вызывает { action: "estimate", token, lang }.
+// Деньги экономим: одна попытка на работу и не больше 200 работ на экзамен (estimate_claim в базе),
+// только недорогая модель (секрет OPENROUTER_ESTIMATE_MODEL, без него — бесплатная модель по умолчанию),
+// без материалов библиотеки, длинные ответы обрезаны. Платит тот же счёт, что и у учителя (свой ключ или пробный период).
 import Anthropic from "npm:@anthropic-ai/sdk@0.128.0";
 import { betaZodOutputFormat } from "npm:@anthropic-ai/sdk@0.128.0/helpers/beta/zod";
 import { z } from "npm:zod@4.6.5";
-import { createClient } from "npm:@supabase/supabase-js@2.117.2";
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2.117.2";
 
 const MODEL = "claude-opus-5-5";
 const OPENROUTER_MODEL = "anthropic/claude-opus-5.5";
 const OPENROUTER_FREE_MODEL = "meta-llama/llama-3.3-70b-instruct:free";
 const OPENROUTER_GPT_MODEL = "openai/gpt-4o";
+// Для примерной оценки сразу после сдачи при ключе Anthropic — самая недорогая модель.
+const ESTIMATE_ANTHROPIC_MODEL = "claude-haiku-5-5";
+// Сколько символов ответа ученика отправляем ИИ для примерной оценки.
+const ESTIMATE_ANSWER_LIMIT = 4000;
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -247,6 +256,86 @@ function cleanQuestions(list: GenQuestion[], quiz: boolean) {
   return out;
 }
 
+// Вопрос с ответом ученика для оценки ИИ. limit — обрезать слишком длинный ответ (примерная оценка).
+function gradeQuestionXml(q: Question, value: string, auto?: number, limit?: number) {
+  const cut = (s: string) => (limit && s.length > limit ? s.slice(0, limit) + "\n[...]" : s);
+  if (isSci(q)) {
+    return `<question id="${q.id}" type="${q.kind}" max_score="${q.points}">
+<text>${escapeXml(q.text)}</text>
+<reference>${escapeXml(sciCorrectText(q))}${q.reference ? "\n" + escapeXml(q.reference) : ""}</reference>
+<auto_score>${auto ?? 0}</auto_score>
+<student_answer>${escapeXml(cut(sciAnswerText(q, value)))}</student_answer>
+</question>`;
+  }
+  return `<question id="${q.id}" max_score="${q.points}">
+<text>${escapeXml(q.text)}</text>${q.kind === "code" ? `\n<language>${q.lang === "java" ? "Java" : "Python"}</language>` : ""}
+<reference>${escapeXml(q.reference ?? "")}</reference>${rubricXml(q)}
+<student_answer>${escapeXml(cut(value))}</student_answer>
+</question>`;
+}
+
+type Ask = <T>(task: AiTask<T>, content: string) => Promise<AiResult<T>>;
+
+// Как спросить ИИ для примерной оценки работы ученика учителя teacherId; null — не на что (пробный период
+// закончился, а модель платная, или ключ учителя не расшифровывается) — тогда остаётся только автопроверка.
+async function estimateAsk(admin: SupabaseClient, teacherId: string, anthropicKey?: string, openRouterKey?: string): Promise<Ask | null> {
+  const { data: account, error } = await admin.rpc("ai_account", { p_user: teacherId });
+  if (error || !account) return null;
+  const stored: string | null = account.apiKey ?? null;
+  const own = stored ? await decryptKey(Deno.env.get("AI_KEY_SECRET") || undefined, stored) : null;
+  if (stored && !own) return null;
+  if (own) return (task, content) => askOpenRouter(own, task, content, "estimate", undefined, true);
+  if (anthropicKey) return (task, content) => askAnthropic(anthropicKey, task, content, ESTIMATE_ANTHROPIC_MODEL);
+  if (!openRouterKey) return null;
+  if (pickModel("estimate").paid && account.access === "ended") return null;
+  const record = async (cost: number, model: string) => {
+    if (cost > 0) await admin.rpc("ai_add_usage", { p_user: teacherId, p_action: "estimate", p_model: model, p_cost: cost });
+  };
+  return (task, content) => askOpenRouter(openRouterKey, task, content, "estimate", record);
+}
+
+type EstimateQuestion = Question & { value?: string; auto?: number };
+
+// Примерная оценка сразу после сдачи (вызывает ученик с токеном попытки, без входа).
+// Ответ: { estimate } — то же, что attempt_estimate в базе: балл, максимум, сколько вопросов ждут учителя.
+async function estimate(token: unknown, lang: unknown, anthropicKey?: string, openRouterKey?: string): Promise<Response> {
+  if (typeof token !== "string" || !/^[0-9a-f-]{36}$/i.test(token)) return json({ error: "unauthorized" }, 401);
+  const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!serviceKey) return json({ error: "ai_not_configured", detail: "SUPABASE_SERVICE_ROLE_KEY is not set" }, 500);
+  const admin = createClient(Deno.env.get("SUPABASE_URL")!, serviceKey, { auth: { persistSession: false } });
+  const { data: claim, error } = await admin.rpc("estimate_claim", { p_token: token });
+  if (error) return json({ error: error.code === "PGRST202" || error.code === "42883" ? "schema_outdated" : error.message }, 400);
+  if (!claim) {
+    const { data } = await admin.rpc("attempt_estimate", { p_token: token });
+    return json({ estimate: data ?? null });
+  }
+  const questions = (claim.questions ?? []) as EstimateQuestion[];
+  const grades: { questionId: number; score: number; comment: string; criteria?: number[] }[] = [];
+  const empty = (q: EstimateQuestion) => (isSci(q) ? sciEmpty(q, q.value) : !(q.value ?? "").trim());
+  for (const q of questions) if (empty(q)) grades.push({ questionId: q.id, score: 0, comment: NO_ANSWER[lang as string] ?? NO_ANSWER.ru });
+  const answered = questions.filter((q) => !empty(q));
+  let status = "done";
+  if (answered.length) {
+    const ask = await estimateAsk(admin, claim.teacherId, anthropicKey, openRouterKey);
+    const prompt = answered.map((q) => gradeQuestionXml(q, q.value ?? "", q.auto, ESTIMATE_ANSWER_LIMIT)).join("\n\n");
+    const result = ask ? await ask(GRADES_TASK, `Exam: ${escapeXml(claim.title)}\n\n${prompt}`) : null;
+    if (!result || "error" in result) status = "failed";
+    else {
+      const allowed = new Map(answered.map((q) => [q.id, q]));
+      for (const g of result.data.grades) {
+        const q = allowed.get(g.questionId);
+        if (!q) continue;
+        // За формулу и таблицу ИИ не ставит меньше автоматической проверки.
+        const score = isSci(q) ? Math.max(g.score, Number(q.auto ?? 0)) : g.score;
+        grades.push({ questionId: q.id, score, comment: g.comment, criteria: g.criteria });
+      }
+    }
+  }
+  const { data: saved, error: saveError } = await admin.rpc("estimate_save", { p_participant_id: claim.participantId, p_grades: grades, p_status: status });
+  if (saveError) return json({ error: saveError.message }, 400);
+  return json({ estimate: saved });
+}
+
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { ...CORS, "Content-Type": "application/json" } });
 }
@@ -255,12 +344,12 @@ function escapeXml(s: string) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-async function askAnthropic<T>(apiKey: string, task: AiTask<T>, content: string): Promise<AiResult<T>> {
+async function askAnthropic<T>(apiKey: string, task: AiTask<T>, content: string, model = MODEL): Promise<AiResult<T>> {
   const client = new Anthropic({ apiKey });
   let response;
   try {
     response = await client.beta.messages.parse({
-      model: MODEL,
+      model,
       max_tokens: 16000,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
@@ -280,10 +369,16 @@ async function askAnthropic<T>(apiKey: string, task: AiTask<T>, content: string)
 
 // OpenRouter: OpenAI-совместимый API, ответ просим строго по JSON-схеме.
 // quality: "paid" — платная модель (Claude); "paid:gpt" — платная ChatGPT 4o;
-// "free:<id>" — выбранная бесплатная модель (id оканчивается на ":free"); иначе — бесплатная по умолчанию.
+// "free:<id>" — выбранная бесплатная модель (id оканчивается на ":free"); "estimate" — модель для примерной оценки
+// сразу после сдачи (OPENROUTER_ESTIMATE_MODEL, иначе бесплатная по умолчанию); иначе — бесплатная по умолчанию.
 // strict — просить ответ строго по JSON-схеме (не все модели это умеют, остальным пишем словами).
 function pickModel(quality: unknown): { model: string; paid: boolean; strict: boolean } {
   if (quality === "paid") return { model: Deno.env.get("OPENROUTER_MODEL") || OPENROUTER_MODEL, paid: true, strict: true };
+  if (quality === "estimate") {
+    const model = Deno.env.get("OPENROUTER_ESTIMATE_MODEL") || Deno.env.get("OPENROUTER_FREE_MODEL") || OPENROUTER_FREE_MODEL;
+    const paid = !model.endsWith(":free");
+    return { model, paid, strict: paid };
+  }
   if (quality === "paid:gpt") return { model: Deno.env.get("OPENROUTER_GPT_MODEL") || OPENROUTER_GPT_MODEL, paid: true, strict: true };
   if (typeof quality === "string" && quality.startsWith("free:") && quality.endsWith(":free")) {
     return { model: quality.slice(5), paid: false, strict: false };
@@ -401,7 +496,10 @@ Deno.serve(async (req: Request) => {
   const anthropicKey = Deno.env.get("ANTHROPIC_API_KEY");
   const openRouterKey = Deno.env.get("OPENROUTER_API_KEY");
 
-  const { action, examId, participantId, quality, lang, materialId, count, examType, wishes, key } = await req.json().catch(() => ({}));
+  const { action, examId, participantId, quality, lang, materialId, count, examType, wishes, key, token } = await req.json().catch(() => ({}));
+
+  // Примерная оценка — вызывает ученик, у него нет входа на сайт.
+  if (action === "estimate") return estimate(token, lang, anthropicKey, openRouterKey);
 
   // Работаем с базой от имени учителя, который вызвал функцию.
   const authHeader = req.headers.get("Authorization") ?? "";
@@ -563,19 +661,7 @@ Teacher's wishes: ${escapeXml(String(wishes ?? "").slice(0, 500)) || "none"}
   if (answered.length) {
     const prompt = answered.map((q) => {
       const a = student.answers[q.id] as SciAnswer;
-      if (isSci(q)) {
-        return `<question id="${q.id}" type="${q.kind}" max_score="${q.points}">
-<text>${escapeXml(q.text)}</text>
-<reference>${escapeXml(sciCorrectText(q))}${q.reference ? "\n" + escapeXml(q.reference) : ""}</reference>
-<auto_score>${a.auto ?? 0}</auto_score>
-<student_answer>${escapeXml(sciAnswerText(q, a.value ?? ""))}</student_answer>
-</question>`;
-      }
-      return `<question id="${q.id}" max_score="${q.points}">
-<text>${escapeXml(q.text)}</text>${q.kind === "code" ? `\n<language>${q.lang === "java" ? "Java" : "Python"}</language>` : ""}
-<reference>${escapeXml(q.reference ?? "")}</reference>${rubricXml(q)}
-<student_answer>${escapeXml(a.value ?? "")}</student_answer>
-</question>`;
+      return gradeQuestionXml(q, a.value ?? "", a.auto);
     }).join("\n\n");
 
     const content = `Exam: ${escapeXml(results.exam.title)}\n\n${materialsXml(results.materials ?? [])}${prompt}`;

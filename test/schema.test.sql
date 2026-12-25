@@ -157,6 +157,57 @@ select pg_temp.expect_error(format('select set_grade(%s, %s, 1)', :cp, :cq1), 'n
 select pg_temp.expect_error(format('select exam_results(%s)', :chem_id), 'not_found');
 set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
 
+-- ---------- примерная оценка ученику сразу после сдачи ----------
+select (create_exam('Смешанный', 'mixed')->>'id')::bigint as est_id \gset
+select pg_temp.check((get_exam(:est_id)->>'instantScore') = 'ai', 'по умолчанию примерная оценка с ИИ');
+select save_exam(:est_id, 'Смешанный', '[{"kind":"choice","text":"2+2?","options":["3","4"],"correctIndex":1,"points":2},{"kind":"text","text":"Объясни","points":3,"reference":"Потому что"},{"kind":"text","text":"Ещё","points":1}]') as est \gset
+select (:'est'::jsonb)->'questions'->0->>'id' as eq1, (:'est'::jsonb)->'questions'->1->>'id' as eq2, (:'est'::jsonb)->'questions'->2->>'id' as eq3 \gset
+select pg_temp.expect_error(format($$ select set_exam_instant(%s, 'show') $$, :est_id), 'invalid_request');
+select publish_exam(:est_id)->>'code' as est_code \gset
+reset request.jwt.claim.sub;
+set role anon;
+select join_exam(:'est_code', 'Ерлан') as etoken \gset
+select pg_temp.check(get_attempt(:'etoken')->'estimate' = 'null', 'до сдачи оценки нет');
+select pg_temp.expect_error(format($$ select estimate_claim('%s') $$, :'etoken'), 'permission denied for function estimate_claim');
+select pg_temp.expect_error(format($$ select estimate_save(1, '[]', 'done') $$), 'permission denied for function estimate_save');
+select submit_attempt(:'etoken', jsonb_build_object(:'eq1', '1', :'eq2', 'Потому что так'));
+select attempt_estimate(:'etoken') as e1 \gset
+select pg_temp.check((:'e1'::jsonb)->>'score' = '2' and (:'e1'::jsonb)->>'max' = '6' and (:'e1'::jsonb)->>'pending' = '2'
+  and (:'e1'::jsonb)->>'pendingPoints' = '4' and (:'e1'::jsonb)->'status' = 'null', 'сразу после сдачи — балл за тест');
+select pg_temp.check(not ((:'e1'::jsonb) ? 'answers'), 'ученику не отдаём ответы');
+reset role;
+select estimate_claim(:'etoken') as claim \gset
+select pg_temp.check(jsonb_array_length((:'claim'::jsonb)->'questions') = 2, 'ИИ получает 2 открытых вопроса');
+select pg_temp.check(estimate_claim(:'etoken') is null, 'вторая оценка той же работы не нужна');
+select pg_temp.check(attempt_estimate(:'etoken')->>'status' = 'pending', 'оценка идёт');
+select estimate_save(((:'claim'::jsonb)->>'participantId')::bigint, jsonb_build_array(
+  jsonb_build_object('questionId', :eq2::bigint, 'score', 2.2, 'comment', 'Почти'),
+  jsonb_build_object('questionId', :eq3::bigint, 'score', 0, 'comment', 'Нет ответа.'),
+  jsonb_build_object('questionId', :eq1::bigint, 'score', 2, 'comment', 'тест не трогаем')), 'done') as e2 \gset
+select pg_temp.check((:'e2'::jsonb)->>'score' = '4' and (:'e2'::jsonb)->>'pending' = '0' and (:'e2'::jsonb)->>'status' = 'done', 'примерная оценка 4 из 6');
+set role authenticated;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select pg_temp.check(exam_results(:est_id)->'participants'->0->'answers'->:'eq2'->>'source' = 'ai', 'учитель видит оценку ИИ');
+select set_grade((exam_results(:est_id)->'participants'->0->>'id')::bigint, :eq2, 3);
+select pg_temp.check((set_exam_instant(:est_id, 'off')->>'instantScore') = 'off', 'учитель выключил показ');
+set role anon;
+select pg_temp.check(attempt_estimate(:'etoken') is null, 'выключено — оценки не видно');
+set role authenticated;
+select set_exam_instant(:est_id, 'auto');
+set role anon;
+select pg_temp.check(attempt_estimate(:'etoken')->>'score' = '5', 'после исправления учителя — 5');
+select join_exam(:'est_code', 'Айгерим') as etoken2 \gset
+select submit_attempt(:'etoken2', '{}');
+reset role;
+select pg_temp.check(estimate_claim(:'etoken2') is null, 'в режиме auto ИИ не вызывается');
+set role authenticated;
+set request.jwt.claim.sub = '11111111-1111-1111-1111-111111111111';
+select copy_exam(:est_id, 'Копия') as est_copy \gset
+select (:'est_copy'::jsonb)->>'instantScore' as copy_mode, (:'est_copy'::jsonb)->>'id' as est_copy \gset
+select pg_temp.check(:'copy_mode' = 'auto', 'копия сохраняет настройку');
+select delete_exam(:est_copy::bigint);
+select delete_exam(:est_id);
+
 -- ---------- текстовый экзамен и удаление ----------
 set role authenticated;
 select (create_exam('Эссе', 'text')->>'id')::bigint as essay_id \gset
